@@ -1,0 +1,127 @@
+# BI 2.0: beach-cv JSON (v0.3) -> PPR2 mapping
+
+Status: DRAFT for approval. No code has been written for this yet.
+Goal: a new server module `bi2_ppr_conversion` reads `bi2_files.exchange_file` and writes `bi2_files.ppr2_data`
+(a CSV, like `btd_files.ppr_data`). One match at a time, started by a button in the BI 2.0 admin.
+The 1.0 code (`btd_ppr_conversion`) is never changed. Where its helper functions fit, PPR2 imports them.
+
+## 0. Three things called "team" (read this first)
+
+| Name | Where | Meaning | Example |
+|---|---|---|---|
+| `team` | `btd_files`, PPR, and (to add) `bi2_files` | OWNER: whose data this is (1.0: the uploading user's team) | `FAU`, `STETSON` |
+| `teama`, `teamb`, `point_outcome_team` | PPR only | The PAIR on the court: the two player names joined by a space, alphabetical | `FSU 08 Julia FSU 11 Brooke` |
+| `team_a`, `team_b` | `bi2_files` and the manifest (`teams.A`, `teams.B`) | The SCHOOL each side comes from. Called "school" in the code | `FAU`, `STETSON` |
+
+- PPR2 `team` (owner) is a new input on the manifest form and a new `team` column in `bi2_files`. It can't come from the logged-in user
+  (admins are always INTERNALS).
+- PPR2 `teama` / `teamb` are built from the player names (section 3), never from `team_a` / `team_b`.
+
+## 1. Decisions made
+
+- Column names stay as close to PPR as possible.
+- Missing values are `None`, never 0 or "". The JSON has many nulls (ball position, landing, details). That is normal.
+- A point ends at the **first terminal touch** (outcome ace, kill, error, blocked, point). Any touches after it are dropped.
+  Example: serve = ace and pass = error -> the point is a serve ace. Attack = kill and dig = error -> a kill.
+- Source of a touch = the ball x, y when present, else the touching player's x, y. A column says which one was used.
+- Destination of a touch = the next touch's source. The last touch before the ball lands uses the `landing` position.
+- `block` is not a dig. `free_ball` and `free_ball_received` are transition touches and are not recorded as digs.
+- Low-confidence touches are converted anyway. The confidences are kept in columns (fixing weak touches is a beach-cv job).
+- Positions of all four players at each touch are kept.
+- Sets are found by counting points (as 1.0 does).
+- Everything is matched by player_id, never by name.
+
+## 2. Coordinates
+
+| | 1.0 BTD | beach-cv JSON | PPR (both) |
+|---|---|---|---|
+| x (across the net) | 0..1 | 0..8 m | 0..8 m |
+| y (along the court) | 0..1 | 0..16 m, net at 8 | -8..+8 m, net at 0 |
+
+- BTD is scaled by 8 and 16 (`ppr_transpose_x/y`). The JSON is already in metres, so there is **no scaling**: `y_ppr = y - 8`.
+- Then the same rule as 1.0: every serve ends up from the near court (y = -8). When the serving team stands at the high-y end
+  (y about 16), the court is rotated 180 degrees: `x -> 8 - x`, `y_ppr = 8 - y`. The decision is made per point from the serve's own position.
+- `near_court` is saved on each point, as in 1.0.
+- Null positions stay null. They are never turned into 0.
+
+## 3. Players
+
+- The JSON slot (A1, A2, B1, B2) -> manifest `player_a1`... (player_id) -> `master_player` row.
+- PPR player columns hold the 1.0 style name `TEAM NUMBER SHORTNAME`, built from `master_player` (stable across matches),
+  e.g. `FSU 08 Julia`. NUMBER is the text in `master_player.number` (keeps a leading zero), NOT the jersey worn in the video.
+- `teama` / `teamb` = the two player names joined by ONE SPACE, sorted alphabetically by that name text (as `resolve_match_players`),
+  e.g. `FSU 08 Julia FSU 11 Brooke`. `point_outcome_team` uses exactly this string. It is not sorted by player_id.
+- Existing reports rely on this: they find a team's rows with `teama.str.contains(team + ' ')`, and `deidentify_ppr` turns the names into
+  `player_uuid` via `master_player` and rebuilds the label as `PLYR-x PLYR-y`. Using the same format keeps both working unchanged.
+- (`dev_data/ppr4.tsv` shows an older style, `FAU21_FAU22`. The code is treated as current.)
+- New columns carry the ids: `player_a1_id`, `player_a2_id`, `player_b1_id`, `player_b2_id`, and the jersey number worn in the video
+  (`jersey_a1`...), which can differ from the master list.
+
+## 4. Building the points
+
+One PPR row per rally (a rally is explicit in the JSON). Within a rally, in action order:
+
+| JSON action type | PPR use |
+|---|---|
+| serve | `serve_*` (starts the point) |
+| receive | `pass_*` |
+| set, before transition | `set_*` (the first one) |
+| attack, before transition | `att_*` (the first one) |
+| dig, before transition | the first-ball set if no set recorded yet (as 1.0) |
+| dig, in transition | `dig_*` (first one only) |
+| block | not a dig; ignored for the touch columns (kept for outcome only) |
+| free_ball, free_ball_received | transition touches, not recorded |
+| landing | gives the last destination and the fallback for the point winner |
+
+"Transition" starts as in 1.0: the serving team touches the ball, or the 5th touch since the serve.
+Touches after the terminal touch are dropped.
+
+## 5. Point outcome
+
+The first touch (not the landing) with a terminal outcome decides it:
+
+| Terminal touch | Winner | point_outcome | point_outcome_team |
+|---|---|---|---|
+| serve ace | server | TSA | server's team |
+| serve error | receiver | TSE | server's team |
+| receive error (before any set) | server | TSE | receiving team |
+| attack kill, first ball | attacker | FBK | attacker's team |
+| attack error / blocked, first ball | other team | FBE | attacker's team |
+| set error, first ball | other team | FBE | setter's team |
+| kill / ace / block point, in transition | scorer | TK | scorer's team |
+| error / blocked, in transition | other team | TE | the team that erred |
+
+(`point_outcome_team` is the team that made the terminal touch, as in 1.0; the code says if that team scored or lost the point.)
+`last_action_id` = the terminal touch's `action_id`.
+If no touch has a terminal outcome, the `landing` decides: `in` -> the team on the landing side loses the point; `out` or `net` -> the
+team that touched last loses. If the landing is null too, the point has no winner (question 4 below).
+
+## 6. Score and sets
+
+Same bookkeeping as 1.0 (`a_score`, `b_score`, `a_score_diff`, `a_set_diff`, `set`, `point_no`).
+Difference from 1.0: a set ends at 21 (sets 1 and 2) or 15 (set 3), won by 2, using the same rule as the manifest checks.
+1.0 uses 21 for all three sets. `final_set_scores` (when present) is used to check the counted result.
+
+## 7. PPR columns: where each comes from
+
+- **From the manifest / `bi2_files` row:** league, gender, year, comp_l1, comp_l2, comp_l3, game_date (date), venue_id (looked up from venue name),
+  match_time (start_time), filename (the exchange file's name), team (the OWNER, see section 0).
+- **From the JSON:** rally_id (rally), *_action_id (action_id), *_src_t (time_s), *_src_x/y (section 2), serve_player/pass_player/...
+- **Calculated, same functions as 1.0** (imported, not copied, where they fit): *_dist, *_dur, *_speed, *_angle, zones, pass_oos,
+  dig_quality, att_angular_zone. `*_height` in 1.0 comes from flight time; the JSON has ball height (z), so this can be improved later.
+- **From the JSON detail:** pass_height (detail.pass_height.value), pass_touch_position (detail.pass_touch_posn.value),
+  set_touch_type (detail.set_type.value). Other detail fields are mostly null for now.
+- **Dropped:** `pass_rtg_btd` and the other quality ratings (not used).
+- **Later stages (phase 2):** tactic, pressure score, momentum streak, weather, pass tracking, flags, corrections.
+  They run on the PPR table, so many may be reusable as they are.
+
+## 8. New PPR2 columns
+
+For each touch T in serve, pass, set, att, dig:
+
+- `T_src_from` ("ball" or "player"), `T_ball_z` (ball height at the touch, m)
+- `T_player_conf` (verified, linked, ...), `T_conf_all`, `T_conf_touch`, `T_conf_type`, `T_conf_name`
+- Player positions at that touch, for each of the four players (a1, a2, b1, b2 = the PPR player order): `T_a1_x`, `T_a1_y`, `T_a1_vx`, `T_a1_vy`,
+  `T_a1_in_air`, and the same for a2, b1, b2. Transposed like the touch positions.
+
+Plus: `player_*_id`, `jersey_*` (above), `ppr2_version` (the converter version) and `source_match_id`.
