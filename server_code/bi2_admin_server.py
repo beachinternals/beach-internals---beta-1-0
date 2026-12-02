@@ -25,3 +25,217 @@ def bi2_check_access() -> str:
   Returns the signed-in user's email if they are allowed in."""
   user = require_internals()
   return user['email']
+
+
+# ----------------------------------------------------------------------------
+# Step 3: the manifest form
+# The manifest is the small JSON file that tells beach-cv who played in a match.
+# The rules for building and checking it live in BI2_manifest_checks (copied from
+# beach-cv, never edited). Here we only gather the form answers and save the row.
+# ----------------------------------------------------------------------------
+import json
+from datetime import date as Date, datetime, timezone
+
+import anvil
+import anvil.media
+from anvil.tables import app_tables
+
+import BI2_manifest_checks as mc
+
+
+def _blank_to_none(text):
+  """Empty text becomes None (missing values are None, never "")."""
+  text = (text or "").strip()
+  return text if text else None
+
+
+@anvil.server.callable
+def bi2_get_lgy_options() -> list[str]:
+  """The league|gender|year choices, taken from master_player. Example: 'NCAA|W|2027'"""
+  require_internals()
+  found = set()
+  for r in app_tables.master_player.search():
+    if r['league'] and r['gender'] and r['year']:
+      found.add(f"{r['league']}|{r['gender']}|{r['year']}")
+  return sorted(found)
+
+
+@anvil.server.callable
+def bi2_get_teams(lgy: str) -> list[str]:
+  """The team names that have players in this league|gender|year."""
+  require_internals()
+  league, gender, year = lgy.split("|")
+  teams = set()
+  for r in app_tables.master_player.search(league=league, gender=gender, year=year):
+    if r['team']:
+      teams.add(r['team'])
+  return sorted(teams)
+
+
+@anvil.server.callable
+def bi2_get_players(lgy: str, team: str) -> list[dict]:
+  """The players on one team. Each is a dict with the player_id (player_uuid, e.g.
+  PLYR-b87f8fa9), a label for the drop-down, the name, and the jersey number (or None)."""
+  require_internals()
+  league, gender, year = lgy.split("|")
+  players = []
+  for r in app_tables.master_player.search(league=league, gender=gender, year=year, team=team):
+    if not r['player_uuid']:
+      continue    # no player_id yet, so it can't be matched: leave it out
+    name = r['fullname'] or r['shortname']
+    number = r['number']
+    jersey = int(number) if number is not None and str(number).strip().isdigit() else None
+    label = f"{name} (#{number})" if number else str(name)
+    players.append({"player_id": r['player_uuid'], "label": label, "name": name, "jersey": jersey})
+  players.sort(key=lambda p: str(p["label"]))
+  return players
+
+
+@anvil.server.callable
+def bi2_save_manifest(form: dict) -> dict:
+  """Build the manifest from the form answers, check it, and save it in bi2_files.
+  Errors stop the save. Warnings are saved with the row and shown to the user.
+  Returns {"ok", "errors", "warnings", "match_name", "replaced"}."""
+  require_internals()
+
+  # 1. Read the answers (blank text -> None)
+  league, gender, year = form["lgy"].split("|")
+  try:
+    scores = mc.parse_scores(form.get("scores_text"))
+  except ValueError as e:
+    return {"ok": False, "errors": [f"final set scores: {e}"], "warnings": [],
+            "match_name": None, "replaced": False}
+  date_obj = form.get("date")                     # a date, or None
+  date_iso = date_obj.isoformat() if date_obj else None
+  players = form["players"]                       # {"A1": {"player_id", "name", "jersey"}, ...}
+
+  # 2. The short name: use the one typed, else suggest one from the date and last names
+  name = _blank_to_none(form.get("match_name"))
+  if name is None:
+    def last(slot):
+      return (players[slot].get("name") or slot).split()[-1]
+    name = mc.make_short_name(date_iso or "no-date",
+                              f"{last('A1')}-{last('A2')}", f"{last('B1')}-{last('B2')}")
+
+  # 3. Build and check, using beach-cv's own rules
+  manifest = mc.build_manifest(
+    name, league, gender, year,
+    _blank_to_none(form.get("comp_l1")), _blank_to_none(form.get("comp_l2")),
+    _blank_to_none(form.get("comp_l3")),
+    date_iso, _blank_to_none(form.get("start_time")), _blank_to_none(form.get("venue")),
+    form.get("team_a"), form.get("team_b"), players, scores,
+    form.get("video_continuity"), _blank_to_none(form.get("video_filename")))
+  errors, warnings = mc.check_manifest(manifest)
+
+  # 4. Never replace a match that already has an imported beach-cv file
+  row = app_tables.bi2_files.get(match_name=name)
+  if row is not None and row['exchange_file'] is not None:
+    errors.append(f"'{name}' already has a beach-cv file imported, so its manifest can't be replaced")
+  if errors:
+    return {"ok": False, "errors": errors, "warnings": warnings,
+            "match_name": name, "replaced": False}
+
+  # 5. Save (add a row, or update the existing manifest-only row)
+  values = dict(
+    match_name=name, league=league, gender=gender, year=year,
+    comp_l1=manifest["comp_l1"], comp_l2=manifest["comp_l2"], comp_l3=manifest["comp_l3"],
+    date=date_obj, start_time=manifest["start_time"], venue=manifest["venue"],
+    team_a=form.get("team_a"), team_b=form.get("team_b"),
+    player_a1=players["A1"]["player_id"], player_a2=players["A2"]["player_id"],
+    player_b1=players["B1"]["player_id"], player_b2=players["B2"]["player_id"],
+    video_filename=manifest["video"]["filename"],
+    manifest=manifest, manifest_warnings=warnings,
+    manifest_created=datetime.now(timezone.utc))
+  replaced = row is not None
+  if row is None:
+    row = app_tables.bi2_files.add_row(match_name=name)
+  for column, value in values.items():
+    row[column] = value
+  return {"ok": True, "errors": [], "warnings": warnings,
+          "match_name": name, "replaced": replaced}
+
+
+@anvil.server.callable
+def bi2_get_manifest_file(match_name: str) -> anvil.Media:
+  """The saved manifest as a .json file, ready to download and give to beach-cv."""
+  require_internals()
+  row = app_tables.bi2_files.get(match_name=match_name)
+  if row is None or row['manifest'] is None:
+    raise anvil.server.PermissionDenied("No manifest saved with that name.")
+  text = json.dumps(row['manifest'], indent=2)
+  return anvil.BlobMedia("application/json", text.encode("utf-8"), name=f"{match_name}.json")
+
+
+# ----------------------------------------------------------------------------
+# Step 4: import the JSON file that beach-cv exports (format version 0.3)
+# The checks live in Bi2_exchange_checks (copied from beach-cv, never edited).
+# The file is stored on the bi2_files row of the manifest it belongs to; the link
+# is the file's match.source_match_id, which beach-cv copies from the manifest name.
+# ----------------------------------------------------------------------------
+import Bi2_exchange_checks as ex
+
+
+def _result(ok, errors, warnings=None, match_name=None, needs_confirm=False, replaced=False):
+  """The answer sent back to the form."""
+  return {"ok": ok, "errors": errors, "warnings": warnings or [], "match_name": match_name,
+          "needs_confirm": needs_confirm, "replaced": replaced}
+
+
+@anvil.server.callable
+def bi2_import_exchange(file: anvil.Media, replace: bool = False) -> dict:
+  """Check a beach-cv export and, if it has no errors, store it on its manifest's row.
+  Errors stop the import. Warnings import, with exchange_status = 'warnings'.
+  If the match already has an export stored, nothing is replaced unless replace=True;
+  the answer then has needs_confirm=True so the form can ask the user."""
+  require_internals()
+
+  # 1. Read the file. Anything that isn't a JSON object is a user problem, not a crash.
+  raw = file.get_bytes()
+  try:
+    data = json.loads(raw.decode("utf-8"))
+  except (UnicodeDecodeError, json.JSONDecodeError) as e:
+    return _result(False, [f"this isn't a readable JSON file: {e}"])
+  if not isinstance(data, dict):
+    return _result(False, ["the JSON file should be one object with header, match, rallies, ..."])
+
+  # 2. beach-cv's own checks. On a badly broken file they can stumble on a missing
+  #    piece, so that case is reported as a problem with the file.
+  try:
+    errors, warnings = ex.check(data)
+  except (KeyError, TypeError, AttributeError) as e:
+    return _result(False, [f"the file's structure is damaged ({type(e).__name__}: {e})"])
+
+  # 3. Which manifest does it belong to?
+  match = data.get("match")
+  name = match.get("source_match_id") if isinstance(match, dict) else None
+  row = app_tables.bi2_files.get(match_name=name) if name else None
+  if not name:
+    errors.append("match.source_match_id is empty, so I can't tell which manifest this belongs to")
+  elif row is None:
+    errors.append(f"no manifest named '{name}' - make the manifest first (New Match Manifest)")
+  else:
+    # The players in the file must be the ones in the manifest (matched by player_id, never name)
+    saved = {"A1": row['player_a1'], "A2": row['player_a2'], "B1": row['player_b1'], "B2": row['player_b2']}
+    for slot, expected in saved.items():
+      player = (match.get("players") or {}).get(slot)
+      found = player.get("player_id") if isinstance(player, dict) else None
+      if found is None:
+        warnings.append(f"{slot}: the file has no player_id (the manifest has {expected})")
+      elif found != expected:
+        errors.append(f"{slot}: the file has player_id {found} but the manifest has {expected}")
+  if errors:
+    return _result(False, errors, warnings, name)
+
+  # 4. Already imported? Ask before replacing.
+  assert row is not None and name is not None
+  replaced = row['exchange_file'] is not None
+  if replaced and not replace:
+    return _result(False, [], warnings, name, needs_confirm=True)
+
+  # 5. Store the original file untouched, plus its status
+  row['exchange_file'] = anvil.BlobMedia("application/json", raw, name=f"{name}_bi2.json")
+  row['exchange_status'] = "warnings" if warnings else "ok"
+  row['exchange_warnings'] = warnings
+  row['exchange_beach_cv_commit'] = data["header"].get("beach_cv_commit")
+  row['exchange_imported'] = datetime.now(timezone.utc)
+  return _result(True, [], warnings, name, replaced=replaced)

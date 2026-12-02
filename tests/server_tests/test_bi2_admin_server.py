@@ -1,0 +1,328 @@
+# Tests for the BI 2.0 admin access check.
+# Rule being tested: only a logged-in user whose team is INTERNALS gets in.
+import anvil.server
+import anvil.users
+import pytest
+from anvil.tables import app_tables
+
+
+def _login(email, team):
+  """Make a user row with the given team and log them in."""
+  user = app_tables.users.add_row(email=email, enabled=True, team=team)
+  anvil.users.force_login(user)
+  return user
+
+
+def test_no_user_is_refused():
+  anvil.users.logout()
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call('bi2_check_access')
+
+
+def test_other_team_is_refused():
+  _login("coach@example.com", "SOMEOTHERTEAM")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call('bi2_check_access')
+
+
+def test_team_with_no_value_is_refused():
+  _login("noteam@example.com", None)
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call('bi2_check_access')
+
+
+def test_team_name_must_match_exactly():
+  _login("lower@example.com", "internals")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call('bi2_check_access')
+
+
+def test_internals_is_allowed():
+  _login("admin@example.com", "INTERNALS")
+  assert anvil.server.call('bi2_check_access') == "admin@example.com"
+
+
+# ---------------------------------------------------------------------------
+# Step 3: manifest functions
+# ---------------------------------------------------------------------------
+import json
+from datetime import date
+
+import anvil
+from Beach_Internals_Application import bi2_admin_server  # noqa: F401  (registers the callables)
+
+
+def _admin():
+  return _login(f"admin{len(list(app_tables.users.search()))}@example.com", "INTERNALS")
+
+
+def _form(**changes):
+  """A good form answer. Tests change one thing at a time."""
+  form = {
+    "lgy": "NCAA|W|2027", "comp_l1": "", "comp_l2": "  ", "comp_l3": "",
+    "date": date(2026, 10, 17), "start_time": "", "venue": "",
+    "team_a": "TeamA", "team_b": "TeamB",
+    "players": {
+      "A1": {"player_id": "PLYR-a1", "name": "Ann Aa", "jersey": 1},
+      "A2": {"player_id": "PLYR-a2", "name": "Amy Ab", "jersey": 2},
+      "B1": {"player_id": "PLYR-b1", "name": "Bea Ba", "jersey": 1},
+      "B2": {"player_id": "PLYR-b2", "name": "Bo Bb", "jersey": 2},
+    },
+    "scores_text": "21-17, 18-21, 15-12", "video_continuity": "raw",
+    "video_filename": "m1.mp4", "match_name": "test-match-1",
+  }
+  form.update(changes)
+  return form
+
+
+def test_manifest_functions_refuse_other_teams():
+  _login("other2@example.com", "SOMEOTHERTEAM")
+  for name, args in [("bi2_get_lgy_options", ()), ("bi2_get_teams", ("NCAA|W|2027",)),
+                     ("bi2_get_players", ("NCAA|W|2027", "T")), ("bi2_save_manifest", (_form(),)),
+                     ("bi2_get_manifest_file", ("x",))]:
+    with pytest.raises(anvil.server.PermissionDenied):
+      anvil.server.call(name, *args)
+  assert app_tables.bi2_files.get(match_name="test-match-1") is None
+
+
+def test_good_manifest_is_saved_with_none_for_blanks():
+  _admin()
+  result = anvil.server.call("bi2_save_manifest", _form())
+  assert result["ok"] and result["errors"] == []
+  row = app_tables.bi2_files.get(match_name="test-match-1")
+  assert row["player_a1"] == "PLYR-a1" and row["league"] == "NCAA"
+  assert row["comp_l1"] is None and row["comp_l2"] is None and row["venue"] is None
+  assert row["start_time"] is None
+  m = row["manifest"]
+  assert m["league_gender_year"] == "NCAA|W|2027" and m["net_height_m"] == 2.24
+  assert m["final_set_scores"] == [[21, 17], [18, 21], [15, 12]]
+  assert m["players"]["B2"]["player_id"] == "PLYR-b2"
+
+
+def test_unknown_score_is_saved_as_none_with_a_warning():
+  _admin()
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="test-noscore", scores_text=""))
+  assert result["ok"] and result["warnings"]
+  row = app_tables.bi2_files.get(match_name="test-noscore")
+  assert row["manifest"]["final_set_scores"] is None
+
+
+def test_bad_input_is_not_saved():
+  _admin()
+  players = _form()["players"]
+  same_player = dict(players, B2=dict(players["A1"]))
+  bad = [
+    ("t-badscore", _form(match_name="t-badscore", scores_text="21-20")),
+    ("t-garbage", _form(match_name="t-garbage", scores_text="hello")),
+    ("t-dup", _form(match_name="t-dup", players=same_player)),
+    ("t-nodate", _form(match_name="t-nodate", date=None)),
+    ("t-novideo", _form(match_name="t-novideo", video_filename="")),
+    ("t-nocont", _form(match_name="t-nocont", video_continuity=None)),
+    ("t-badtime", _form(match_name="t-badtime", start_time="25:99")),
+    ("bad name!", _form(match_name="bad name!")),
+  ]
+  for name, form in bad:
+    result = anvil.server.call("bi2_save_manifest", form)
+    assert not result["ok"] and result["errors"], name
+    assert app_tables.bi2_files.get(match_name=name) is None, name
+
+
+def test_missing_player_is_an_error_not_a_crash():
+  _admin()
+  players = _form()["players"]
+  players["A2"] = {"player_id": None, "name": None, "jersey": None}
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="t-noplayer", players=players))
+  assert not result["ok"]
+  assert any("A2" in e for e in result["errors"])
+
+
+def test_saving_again_replaces_unless_an_export_is_attached():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-redo"))
+  again = anvil.server.call("bi2_save_manifest", _form(match_name="t-redo", venue="Pier"))
+  assert again["ok"] and again["replaced"]
+  assert len(list(app_tables.bi2_files.search(match_name="t-redo"))) == 1
+  row = app_tables.bi2_files.get(match_name="t-redo")
+  assert row["venue"] == "Pier"
+  row["exchange_file"] = anvil.BlobMedia("application/json", b"{}", name="x.json")
+  refused = anvil.server.call("bi2_save_manifest", _form(match_name="t-redo", venue="Other"))
+  assert not refused["ok"]
+  assert app_tables.bi2_files.get(match_name="t-redo")["venue"] == "Pier"
+
+
+def test_download_gives_the_saved_manifest():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-dl"))
+  media = anvil.server.call("bi2_get_manifest_file", "t-dl")
+  assert media.name == "t-dl.json"
+  assert json.loads(media.get_bytes())["match_id"] == "t-dl"
+
+
+def test_players_and_teams_come_from_master_player():
+  _admin()
+  app_tables.master_player.add_row(league="TL", gender="W", year="2030", team="T1", number="7",
+                                   fullname="Zed Zz", shortname="Z", player_uuid="PLYR-zz")
+  app_tables.master_player.add_row(league="TL", gender="W", year="2030", team="T1", number="8",
+                                   fullname="No Uuid", shortname="N", player_uuid=None)
+  app_tables.master_player.add_row(league="TL", gender="W", year="2030", team="T1", number="x",
+                                   fullname="Odd Number", shortname="O", player_uuid="PLYR-oo")
+  assert "TL|W|2030" in anvil.server.call("bi2_get_lgy_options")
+  assert anvil.server.call("bi2_get_teams", "TL|W|2030") == ["T1"]
+  players = anvil.server.call("bi2_get_players", "TL|W|2030", "T1")
+  assert {p["player_id"] for p in players} == {"PLYR-zz", "PLYR-oo"}   # the one with no uuid is left out
+  by_id = {p["player_id"]: p for p in players}
+  assert by_id["PLYR-zz"]["jersey"] == 7 and by_id["PLYR-oo"]["jersey"] is None
+
+
+# ---------------------------------------------------------------------------
+# Step 4: importing the beach-cv export
+# ---------------------------------------------------------------------------
+import copy
+import uuid
+
+PLAYER_FIELDS = ["x", "y", "x_err", "y_err", "vx", "vy", "v_conf", "id", "in_air", "detected"]
+
+
+def _exchange(source_match_id="test-match-1"):
+  """The smallest valid v0.3 export: one rally, a serve (an ace by A1) and its landing."""
+  slots = ("A1", "A2", "B1", "B2")
+  ids = {"A1": "PLYR-a1", "A2": "PLYR-a2", "B1": "PLYR-b1", "B2": "PLYR-b2"}
+  tracked = {s: {k: None for k in PLAYER_FIELDS} for s in slots}
+
+  def action(n, type_, team, player, outcome):
+    return {"rally": 1, "action": n, "action_id": n, "type": type_, "time_s": float(n), "team": team,
+            "player": player, "player_conf": None, "conf": None, "outcome": outcome, "ball": None,
+            "source": "test", "players": copy.deepcopy(tracked), "detail": None}
+
+  return {
+    "header": {"schema_version": "0.3", "beach_cv_commit": "abc1234", "created_at": "2026-12-02T10:00:00",
+               "match_id": str(uuid.uuid4()), "mode": "test", "review_status": "reviewed"},
+    "match": {"match_id": None, "source_match_id": source_match_id, "league_gender_year": "NCAA|W|2027",
+              "comp_l1": None, "comp_l2": None, "comp_l3": None, "date": "2026-10-17", "start_time": None,
+              "venue": None, "court_number": None,
+              "players": {s: {"player_id": ids[s], "name": s, "jersey": 1} for s in slots},
+              "final_set_scores": None, "video_continuity": "raw", "net_height_m": 2.24, "video": {},
+              "cuts_s": None, "calibrations": None, "precision": None, "quality": None},
+    "rallies": [{"rally": 1, "start_s": 0.0, "end_s": 3.0, "confidence": None, "source": "test"}],
+    "actions": [action(1, "serve", "A", "A1", "ace"), action(2, "landing", None, None, "in")],
+    "flights": [{"rally": 1, "action": 1, "action_id": 1, "frames_total": 10, "frames_seen": 9, "fit": None,
+                 "fit_err": None, "fit_px": None, "model": None, "path": []}],
+    "flags": [],
+  }
+
+
+def _file(data, name="x_bi2.json"):
+  text = data if isinstance(data, str) else json.dumps(data)
+  return anvil.BlobMedia("application/json", text.encode("utf-8"), name=name)
+
+
+def _with_manifest(name):
+  """Log in as admin and save a manifest called `name`, so there is a row to import into."""
+  _admin()
+  assert anvil.server.call("bi2_save_manifest", _form(match_name=name))["ok"]
+  return name
+
+
+def _good_export(name):
+  data = _exchange(name)
+  data["match"]["match_id"] = data["header"]["match_id"]
+  return data
+
+
+def test_the_sample_export_itself_is_valid():
+  """Guards the tests below: beach-cv's own checker must find no errors in my sample."""
+  import Beach_Internals_Application.Bi2_exchange_checks as ex_checks
+  data = _good_export("test-match-1")
+  assert ex_checks.check(data) == ([], [])
+
+
+def test_import_refused_for_other_teams():
+  _login("other3@example.com", "SOMEOTHERTEAM")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call("bi2_import_exchange", _file({}))
+
+
+def test_good_export_is_stored_unchanged_on_its_manifest():
+  name = _with_manifest("imp-good")
+  data = _good_export(name)
+  media = _file(data)
+  result = anvil.server.call("bi2_import_exchange", media)
+  assert result["ok"] and result["errors"] == [] and not result["replaced"]
+  row = app_tables.bi2_files.get(match_name=name)
+  assert row["exchange_status"] == "ok" and row["exchange_warnings"] == []
+  assert row["exchange_beach_cv_commit"] == "abc1234" and row["exchange_imported"] is not None
+  assert row["exchange_file"].get_bytes() == media.get_bytes()
+  assert row["exchange_file"].name == "imp-good_bi2.json"
+
+
+def test_unreadable_files_are_refused_not_crashes():
+  name = _with_manifest("imp-bad")
+  for bad in ["not json at all", "[1, 2]", "{}", b"\xff\xfe\x00"]:
+    media = anvil.BlobMedia("application/json", bad if isinstance(bad, bytes) else bad.encode(), name="b.json")
+    result = anvil.server.call("bi2_import_exchange", media)
+    assert not result["ok"] and result["errors"], bad
+  assert app_tables.bi2_files.get(match_name=name)["exchange_file"] is None
+
+
+def test_damaged_structure_is_refused_not_crashes():
+  name = _with_manifest("imp-damaged")
+  data = _good_export(name)
+  del data["actions"][0]["rally"]            # an action row missing a field
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and result["errors"]
+  assert app_tables.bi2_files.get(match_name=name)["exchange_file"] is None
+
+
+def test_checker_errors_block_the_import():
+  name = _with_manifest("imp-checker")
+  data = _good_export(name)
+  data["actions"][0]["type"] = "tickle"
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and any("tickle" in e for e in result["errors"])
+  assert app_tables.bi2_files.get(match_name=name)["exchange_file"] is None
+
+
+def test_needs_a_matching_manifest():
+  _admin()
+  for source in ["no-such-manifest", None, ""]:
+    data = _good_export("x")
+    data["match"]["source_match_id"] = source
+    result = anvil.server.call("bi2_import_exchange", _file(data))
+    assert not result["ok"] and result["errors"], source
+  assert app_tables.bi2_files.get(match_name="no-such-manifest") is None
+
+
+def test_players_must_match_the_manifest_by_player_id():
+  name = _with_manifest("imp-players")
+  data = _good_export(name)
+  data["match"]["players"]["B2"]["player_id"] = "PLYR-someone-else"
+  data["match"]["players"]["B2"]["name"] = "Bo Bb"          # same name, different id: still a mismatch
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and any("B2" in e for e in result["errors"])
+  assert app_tables.bi2_files.get(match_name=name)["exchange_file"] is None
+
+
+def test_missing_player_id_in_file_imports_with_a_warning():
+  name = _with_manifest("imp-warn")
+  data = _good_export(name)
+  data["match"]["players"]["A2"]["player_id"] = None
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert result["ok"] and any("A2" in w for w in result["warnings"])
+  row = app_tables.bi2_files.get(match_name=name)
+  assert row["exchange_status"] == "warnings" and row["exchange_warnings"]
+
+
+def test_reimport_asks_first_then_replaces():
+  name = _with_manifest("imp-twice")
+  first = _file(_good_export(name))
+  assert anvil.server.call("bi2_import_exchange", first)["ok"]
+  second_data = _good_export(name)
+  second_data["header"]["beach_cv_commit"] = "second"
+  second = _file(second_data)
+  asked = anvil.server.call("bi2_import_exchange", second)
+  assert not asked["ok"] and asked["needs_confirm"] and asked["errors"] == []
+  row = app_tables.bi2_files.get(match_name=name)
+  assert row["exchange_beach_cv_commit"] == "abc1234"       # nothing changed yet
+  done = anvil.server.call("bi2_import_exchange", second, True)
+  assert done["ok"] and done["replaced"]
+  assert app_tables.bi2_files.get(match_name=name)["exchange_beach_cv_commit"] == "second"

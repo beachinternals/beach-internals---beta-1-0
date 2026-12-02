@@ -1,0 +1,6 @@
+<anvil-form container="LinearPanel">
+  <anvil-component type="Label" name="title_label" prop:text="Import beach-cv Export" prop:role="headline"></anvil-component>
+  <anvil-component type="Label" name="help_label" prop:text="Choose the JSON file beach-cv made for a match (format 0.3). It is checked first, then stored with that match's manifest. The manifest must already exist."></anvil-component>
+  <anvil-component type="FileLoader" name="file_loader" prop:text="Choose beach-cv JSON file" prop:show_state="false"></anvil-component>
+  <anvil-component type="TextArea" name="result_box" prop:visible="false" prop:enabled="false"></anvil-component>
+</anvil-form>

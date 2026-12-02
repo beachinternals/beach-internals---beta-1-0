@@ -1,0 +1,41 @@
+<anvil-form container="LinearPanel">
+  <anvil-component type="Label" name="title_label" prop:text="New Match Manifest (for beach-cv)" prop:role="headline"></anvil-component>
+  <anvil-component type="Label" name="help_label" prop:text="Fill this in, press Save, then download the JSON file for beach-cv. Players are picked from the master player list."></anvil-component>
+
+  <anvil-component type="Label" name="lgy_label" prop:text="League | Gender | Year" prop:bold="true"></anvil-component>
+  <anvil-component type="DropDown" name="lgy_drop" prop:include_placeholder="true" prop:placeholder="choose..."></anvil-component>
+
+  <anvil-component type="Label" name="comp_label" prop:text="Competition levels (optional)" prop:bold="true"></anvil-component>
+  <anvil-component type="TextBox" name="comp_l1_box" prop:placeholder="comp level 1"></anvil-component>
+  <anvil-component type="TextBox" name="comp_l2_box" prop:placeholder="comp level 2"></anvil-component>
+  <anvil-component type="TextBox" name="comp_l3_box" prop:placeholder="comp level 3"></anvil-component>
+
+  <anvil-component type="Label" name="when_label" prop:text="When and where" prop:bold="true"></anvil-component>
+  <anvil-component type="DatePicker" name="date_picker"></anvil-component>
+  <anvil-component type="TextBox" name="start_time_box" prop:placeholder="start time, 24 hour HH:MM (optional)"></anvil-component>
+  <anvil-component type="TextBox" name="venue_box" prop:placeholder="venue (optional)"></anvil-component>
+
+  <anvil-component type="Label" name="team_a_label" prop:text="Team A" prop:bold="true"></anvil-component>
+  <anvil-component type="DropDown" name="team_a_drop" prop:include_placeholder="true" prop:placeholder="team A..."></anvil-component>
+  <anvil-component type="DropDown" name="a1_drop" prop:include_placeholder="true" prop:placeholder="player A1..."></anvil-component>
+  <anvil-component type="TextBox" name="a1_jersey" prop:type="number" prop:placeholder="A1 jersey number"></anvil-component>
+  <anvil-component type="DropDown" name="a2_drop" prop:include_placeholder="true" prop:placeholder="player A2..."></anvil-component>
+  <anvil-component type="TextBox" name="a2_jersey" prop:type="number" prop:placeholder="A2 jersey number"></anvil-component>
+
+  <anvil-component type="Label" name="team_b_label" prop:text="Team B" prop:bold="true"></anvil-component>
+  <anvil-component type="DropDown" name="team_b_drop" prop:include_placeholder="true" prop:placeholder="team B..."></anvil-component>
+  <anvil-component type="DropDown" name="b1_drop" prop:include_placeholder="true" prop:placeholder="player B1..."></anvil-component>
+  <anvil-component type="TextBox" name="b1_jersey" prop:type="number" prop:placeholder="B1 jersey number"></anvil-component>
+  <anvil-component type="DropDown" name="b2_drop" prop:include_placeholder="true" prop:placeholder="player B2..."></anvil-component>
+  <anvil-component type="TextBox" name="b2_jersey" prop:type="number" prop:placeholder="B2 jersey number"></anvil-component>
+
+  <anvil-component type="Label" name="result_label_head" prop:text="Score and video" prop:bold="true"></anvil-component>
+  <anvil-component type="TextBox" name="scores_box" prop:placeholder="final set scores, team A first: 21-17, 18-21, 15-12 (leave empty if unknown)"></anvil-component>
+  <anvil-component type="DropDown" name="continuity_drop" prop:include_placeholder="true" prop:placeholder="video: raw or edited..." prop:items='["raw","edited"]'></anvil-component>
+  <anvil-component type="TextBox" name="video_box" prop:placeholder="video file name, e.g. match1.mp4"></anvil-component>
+  <anvil-component type="TextBox" name="match_name_box" prop:placeholder="manifest name (optional - leave empty and one is suggested)"></anvil-component>
+
+  <anvil-component type="Button" name="save_button" prop:text="Check and Save Manifest" prop:role="filled-button"></anvil-component>
+  <anvil-component type="TextArea" name="result_box" prop:visible="false" prop:enabled="false"></anvil-component>
+  <anvil-component type="Button" name="download_button" prop:text="Download manifest JSON" prop:role="outlined-button" prop:visible="false"></anvil-component>
+</anvil-form>

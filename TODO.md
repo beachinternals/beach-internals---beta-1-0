@@ -27,3 +27,8 @@
 - [ ] **Expand help/FAQ content.**
   `client_code/Homepage/HelpPage/__init__.py` currently only has two hardcoded topic links (`video_upload_help`, `running_report_help`) — needs a proper FAQ/help section with more topics.
   Open design question: some help content is specific to this app, while other content is general enough to be shared across the AI app, this app, and the www app. Need to decide how that shared content is stored/managed so all three can access it without duplicating it (e.g. a shared content source vs. copy-pasted per app).
+
+- [ ] **`rpt_mgr` table has a column named `Report Description` (invalid Python name).**
+  `anvil validate anvil.yaml` reports `db_schema.rpt_mgr.columns[34].name: must be a valid Python identifier`. It sits next to a newer `report_description` column. The 1.0 code still falls back to the old column in `client_code/Homepage/ReportMgr/__init__.py:131` and `client_code/Homepage/ReportMgr/rpt_mgr_row_template/__init__.py:26`, so renaming or deleting it could break the Report Manager for older rows.
+  Decided (Dec 2026): leave alone for now. Safe fix when ready: copy old values into `report_description` where empty, remove the two fallbacks, then delete the old column.
+  Possible side effect: an invalid `anvil.yaml` may stop `anvil watch` from syncing edits. Not confirmed.
