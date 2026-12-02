@@ -234,6 +234,12 @@ db_schema:
     indexes: []
     server: full
     title: ai_prompt_templates
+  bi2_files:
+    client: none
+    columns: []
+    indexes: []
+    server: full
+    title: bi2_files
   btd_files:
     client: full
     columns:
