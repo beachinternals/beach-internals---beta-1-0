@@ -14,6 +14,7 @@ from scheduled_tasks import *
 from pdf_reports import *
 from .Metrics_json_generator import *
 from .weather_data import weather_data
+from .bi2_admin import bi2_admin
 from player_data_mgmt import *  
 
 
@@ -71,6 +72,12 @@ class admin(adminTemplate):
     self.outlined_card_3.add_component(Metrics_json_generator())
     pass
 
+  @handle("bi2_link", "click")
+  def bi2_link_click(self, **event_args):
+    """Open the BeachInternals 2.0 admin area in the right-hand card"""
+    self.outlined_card_3.clear()
+    self.outlined_card_3.add_component(bi2_admin())
+
   @handle("weather_link", "click")
   def weather_link_click(self, **event_args):
     """This method is called when the link is clicked"""
@@ -85,4 +92,8 @@ class admin(adminTemplate):
     self.outlined_card_3.add_component(player_data_mgmt())
     pass
 
-
+  @handle("bi2_link", "click")
+  def bi2_link_click(self, **event_args):
+    """This method is called when the link is clicked"""
+    self.outlined_card_3.clear()
+    self.outlined_card_3.add_component(bi2_admin())
