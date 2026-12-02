@@ -97,6 +97,8 @@ unique_ids:
     Homepage.DataMgr.btd_form_helpers: '1787587971372.20539568544924136'
   scripts: {}
   server_modules:
+    BI2_manifest_checks: '1796228049194778652772726.6261'
+    Bi2_exchange_checks: '1796227995576601663876091.0642'
     Exec_Summary: '1733348424785585788426961.9935'
     Generate_PDF: '1733783791196209170402452.11505'
     UserMgrTasks: '1727192696034960627443271.5522'
