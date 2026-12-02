@@ -1,0 +1,13 @@
+---
+custom_component: true
+events:
+- name: change
+  parameters:
+  - name: file_name
+properties:
+- name: file_name
+  type: string
+---
+<div class="bi2-video-picker">
+  <input type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.webm,.wmv,.mpg,.mpeg,.mts,.m2ts,.ts,.3gp,.mxf,.flv" anvil:on-dom:change="self.input_change">
+</div>

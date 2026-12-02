@@ -17,20 +17,49 @@ class bi2_manifest(bi2_manifestTemplate):
       "B1": (self.b1_drop, self.b1_jersey), "B2": (self.b2_drop, self.b2_jersey),
     }
     self.lgy_drop.items = anvil.server.call('bi2_get_lgy_options')
+    # Start on the user's default league | gender | year (users table), if there is one
+    default_lgy = anvil.server.call('bi2_get_default_lgy')
+    if default_lgy:
+      self.lgy_drop.selected_value = default_lgy
+      self.lgy_drop_change()      # setting the value in code doesn't fire the change event
 
   # ---- choosing league / team / players -----------------------------------
   @handle("lgy_drop", "change")
   def lgy_drop_change(self, **event_args):
-    """A league|gender|year was chosen: load the teams, and clear the players."""
+    """A league|gender|year was chosen: load the comp levels, venues and teams, and clear the players."""
     teams = []
+    lookups = {"comp_l1": [], "comp_l3": [], "venues": []}
     if self.lgy_drop.selected_value:
+      league = self.lgy_drop.selected_value.split("|")[0]
+      lookups = anvil.server.call('bi2_get_lookups', league)
       teams = anvil.server.call('bi2_get_teams', self.lgy_drop.selected_value)
+    self.comp_l1_drop.items = lookups["comp_l1"]
+    self.comp_l3_drop.items = lookups["comp_l3"]
+    self.venue_drop.items = lookups["venues"]
+    for drop in (self.comp_l1_drop, self.comp_l3_drop, self.venue_drop):
+      drop.selected_value = None
+    self.comp_l1_drop_change()
     self.team_a_drop.items = teams
     self.team_b_drop.items = teams
     self.team_a_drop.selected_value = None
     self.team_b_drop.selected_value = None
     self.team_a_drop_change()
     self.team_b_drop_change()
+
+  @handle("comp_l1_drop", "change")
+  def comp_l1_drop_change(self, **event_args):
+    """comp_l2 choices depend on the league and the chosen comp_l1."""
+    items = []
+    if self.lgy_drop.selected_value and self.comp_l1_drop.selected_value:
+      league = self.lgy_drop.selected_value.split("|")[0]
+      items = anvil.server.call('bi2_get_comp_l2', league, self.comp_l1_drop.selected_value)
+    self.comp_l2_drop.items = items
+    self.comp_l2_drop.selected_value = None
+
+  @handle("video_picker", "change")
+  def video_picker_change(self, file_name=None, **event_args):
+    """A video file was chosen: copy its name (only the name) into the video file name box."""
+    self.video_box.text = file_name or ""
 
   def _load_players(self, team_drop, slots):
     """Fill the two player drop-downs for one team. Each item is (label, player dict)."""
@@ -95,10 +124,10 @@ class bi2_manifest(bi2_manifestTemplate):
       return
     form = {
       "lgy": self.lgy_drop.selected_value,
-      "comp_l1": self.comp_l1_box.text, "comp_l2": self.comp_l2_box.text,
-      "comp_l3": self.comp_l3_box.text,
+      "comp_l1": self.comp_l1_drop.selected_value, "comp_l2": self.comp_l2_drop.selected_value,
+      "comp_l3": self.comp_l3_drop.selected_value,
       "date": self.date_picker.date, "start_time": self.start_time_box.text,
-      "venue": self.venue_box.text,
+      "venue": self.venue_drop.selected_value,
       "team_a": self.team_a_drop.selected_value, "team_b": self.team_b_drop.selected_value,
       "players": {slot: self._player_answer(slot) for slot in self.slots},
       "scores_text": self.scores_box.text,

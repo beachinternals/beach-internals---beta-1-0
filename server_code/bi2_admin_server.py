@@ -49,15 +49,66 @@ def _blank_to_none(text):
   return text if text else None
 
 
-@anvil.server.callable
-def bi2_get_lgy_options() -> list[str]:
-  """The league|gender|year choices, taken from master_player. Example: 'NCAA|W|2027'"""
-  require_internals()
+def _lgy_options():
+  """All league|gender|year choices that have players in master_player, sorted."""
   found = set()
   for r in app_tables.master_player.search():
     if r['league'] and r['gender'] and r['year']:
       found.add(f"{r['league']}|{r['gender']}|{r['year']}")
   return sorted(found)
+
+
+@anvil.server.callable
+def bi2_get_lgy_options() -> list[str]:
+  """The league|gender|year choices, taken from master_player. Example: 'NCAA|W|2027'"""
+  require_internals()
+  return _lgy_options()
+
+
+@anvil.server.callable
+def bi2_get_default_lgy() -> str | None:
+  """The signed-in user's default league|gender|year (def_league, def_gender, def_year in the
+  users table). None if any part is not set, or if there are no players for it in master_player
+  (so the form never starts on a choice that isn't in its list)."""
+  user = require_internals()
+  parts = [user['def_league'], user['def_gender'], user['def_year']]
+  if not all(parts):
+    return None
+  lgy = "|".join(str(part) for part in parts)
+  return lgy if lgy in _lgy_options() else None
+
+
+def _unique(values):
+  """Drop None/blank and repeats, keep the order."""
+  seen, out = set(), []
+  for v in values:
+    if v and v not in seen:
+      seen.add(v)
+      out.append(v)
+  return out
+
+
+@anvil.server.callable
+def bi2_get_lookups(league: str) -> dict[str, list[str]]:
+  """The drop-down choices that depend only on the league (same tables the 1.0 BTD import uses):
+  comp_l1, comp_l3 and venues. Venues are in alphabetical order."""
+  require_internals()
+  comp_l1 = _unique(r['comp_l1'] for r in app_tables.league_comp_l1.search(league=league))
+  # comp_l3 is found through the league's comp_l3_label in league_list
+  labels = _unique(r['comp_l3_label'] for r in app_tables.league_list.search(league=league))
+  comp_l3 = _unique(r['comp_l3'] for r in app_tables.league_comp_l3.search(comp_l3_label=labels[0])) if labels else []
+  venues = sorted(_unique(r['venue_name'] for r in app_tables.venue.search(venue_league=league)),
+                  key=lambda name: name.lower())
+  return {"comp_l1": comp_l1, "comp_l3": comp_l3, "venues": venues}
+
+
+@anvil.server.callable
+def bi2_get_comp_l2(league: str, comp_l1: str | None) -> list[str]:
+  """The comp_l2 choices for a league and its chosen comp_l1 (none until comp_l1 is chosen)."""
+  require_internals()
+  if not comp_l1:
+    return []
+  return _unique(r['comp_l2'] for r in app_tables.league_comp_l2.search(league=league, comp_l1=comp_l1))
 
 
 @anvil.server.callable

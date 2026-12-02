@@ -32,3 +32,11 @@
   `anvil validate anvil.yaml` reports `db_schema.rpt_mgr.columns[34].name: must be a valid Python identifier`. It sits next to a newer `report_description` column. The 1.0 code still falls back to the old column in `client_code/Homepage/ReportMgr/__init__.py:131` and `client_code/Homepage/ReportMgr/rpt_mgr_row_template/__init__.py:26`, so renaming or deleting it could break the Report Manager for older rows.
   Decided (Dec 2026): leave alone for now. Safe fix when ready: copy old values into `report_description` where empty, remove the two fallbacks, then delete the old column.
   Possible side effect: an invalid `anvil.yaml` may stop `anvil watch` from syncing edits. Not confirmed.
+
+- [ ] **beach-cv changes needed for BI 2.0 (then re-copy `BI2_manifest_checks.py` and `Bi2_exchange_checks.py` into Anvil).**
+  1. **Jersey numbers are text, not whole numbers.** In `tools/manifest.py` (`validate()` and wherever the manifest is built or read) treat `players.<slot>.jersey` as a string such as `"7"`, `"07"` or `"00"`. Keep the rule that the two players on a team can't share a jersey.
+  2. Anywhere else beach-cv uses the jersey as an integer (for example matching against shirt numbers) needs to compare strings instead.
+  3. Update the exchange format doc (`beach-cv-to-2.0-Exchange-Format.md`) so `match.players.<slot>.jersey` is a string. `validate_exchange.py` doesn't check `jersey` today.
+  4. After beach-cv is updated, copy the new `manifest.py` rules into `BI2_manifest_checks.py` and `validate_exchange.py` into `Bi2_exchange_checks.py` (Anvil never edits these). Then change Anvil so the manifest stores `jersey` as text.
+  Until then Anvil converts the jersey text to a whole number when it builds the manifest.
+  Idea: the jersey number in the video is what each `jersey_a1/a2/b1/b2` column in `bi2_files` holds. It starts from `master_player.number` and the user can change it.

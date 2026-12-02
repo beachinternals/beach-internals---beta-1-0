@@ -326,3 +326,93 @@ def test_reimport_asks_first_then_replaces():
   done = anvil.server.call("bi2_import_exchange", second, True)
   assert done["ok"] and done["replaced"]
   assert app_tables.bi2_files.get(match_name=name)["exchange_beach_cv_commit"] == "second"
+
+
+# ---------------------------------------------------------------------------
+# Drop-down lookups: comp levels and venues depend on the league
+# ---------------------------------------------------------------------------
+def _seed_lookups():
+  app_tables.league_list.add_row(league="LK1", comp_l3_label="LK1-L3")
+  for c in ["Pro", "Amateur", "Pro"]:                       # a repeat on purpose
+    app_tables.league_comp_l1.add_row(league="LK1", comp_l1=c)
+  app_tables.league_comp_l1.add_row(league="OTHERLEAGUE", comp_l1="Elsewhere")
+  app_tables.league_comp_l2.add_row(league="LK1", comp_l1="Pro", comp_l2="Open")
+  app_tables.league_comp_l2.add_row(league="LK1", comp_l1="Pro", comp_l2="Masters")
+  app_tables.league_comp_l2.add_row(league="LK1", comp_l1="Amateur", comp_l2="Rec")
+  app_tables.league_comp_l3.add_row(comp_l3_label="LK1-L3", comp_l3="Round 1")
+  app_tables.league_comp_l3.add_row(comp_l3_label="SOMEONE-ELSES", comp_l3="Final")
+  for v in ["zebra Beach", "Alpha Beach", "bravo Beach"]:
+    app_tables.venue.add_row(venue_league="LK1", venue_name=v)
+  app_tables.venue.add_row(venue_league="OTHERLEAGUE", venue_name="Not Mine")
+
+
+def test_lookups_follow_the_league_and_venues_are_alphabetical():
+  _admin()
+  _seed_lookups()
+  got = anvil.server.call("bi2_get_lookups", "LK1")
+  assert sorted(got["comp_l1"]) == ["Amateur", "Pro"]               # no repeat, no other league
+  assert got["comp_l3"] == ["Round 1"]                              # found through the league's label
+  assert got["venues"] == ["Alpha Beach", "bravo Beach", "zebra Beach"]   # A-Z, ignoring case
+
+
+def test_lookups_for_an_unknown_league_are_empty_not_a_crash():
+  _admin()
+  got = anvil.server.call("bi2_get_lookups", "NO-SUCH-LEAGUE")
+  assert got == {"comp_l1": [], "comp_l3": [], "venues": []}
+
+
+def test_comp_l2_depends_on_comp_l1():
+  _admin()
+  _seed_lookups()
+  assert sorted(anvil.server.call("bi2_get_comp_l2", "LK1", "Pro")) == ["Masters", "Open"]
+  assert anvil.server.call("bi2_get_comp_l2", "LK1", "Amateur") == ["Rec"]
+  assert anvil.server.call("bi2_get_comp_l2", "LK1", None) == []
+  assert anvil.server.call("bi2_get_comp_l2", "LK1", "") == []
+
+
+def test_lookups_refuse_other_teams():
+  _login("other4@example.com", "SOMEOTHERTEAM")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call("bi2_get_lookups", "LK1")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call("bi2_get_comp_l2", "LK1", "Pro")
+
+
+def test_a_chosen_comp_level_and_venue_are_saved_in_the_manifest():
+  _admin()
+  result = anvil.server.call("bi2_save_manifest", _form(
+    match_name="t-lookups", comp_l1="Pro", comp_l2="Open", comp_l3="Round 1", venue="Alpha Beach"))
+  assert result["ok"]
+  row = app_tables.bi2_files.get(match_name="t-lookups")
+  assert (row["comp_l1"], row["comp_l2"], row["comp_l3"], row["venue"]) == ("Pro", "Open", "Round 1", "Alpha Beach")
+  assert row["manifest"]["comp_l2"] == "Open" and row["manifest"]["venue"] == "Alpha Beach"
+
+
+# ---------------------------------------------------------------------------
+# The default league | gender | year comes from the user's row
+# ---------------------------------------------------------------------------
+def _admin_with_defaults(league, gender, year):
+  user = _admin()
+  user["def_league"], user["def_gender"], user["def_year"] = league, gender, year
+  return user
+
+
+def test_default_lgy_comes_from_the_users_row():
+  app_tables.master_player.add_row(league="DL", gender="M", year="2031", team="T", player_uuid="PLYR-dl")
+  _admin_with_defaults("DL", "M", "2031")
+  assert anvil.server.call("bi2_get_default_lgy") == "DL|M|2031"
+
+
+def test_default_lgy_is_none_when_not_set_or_not_in_the_list():
+  _admin_with_defaults(None, None, None)
+  assert anvil.server.call("bi2_get_default_lgy") is None
+  _admin_with_defaults("DL", None, "2031")                       # only part of it set
+  assert anvil.server.call("bi2_get_default_lgy") is None
+  _admin_with_defaults("NOSUCH", "W", "1999")                    # no players for it
+  assert anvil.server.call("bi2_get_default_lgy") is None
+
+
+def test_default_lgy_refused_for_other_teams():
+  _login("other5@example.com", "SOMEOTHERTEAM")
+  with pytest.raises(anvil.server.PermissionDenied):
+    anvil.server.call("bi2_get_default_lgy")
