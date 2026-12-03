@@ -353,6 +353,10 @@ db_schema:
       client_hidden: false
       name: jersey_b2
       type: string
+    - admin_ui: {order: 24, width: 200}
+      client_hidden: false
+      name: team
+      type: string
     indexes: []
     server: full
     title: bi2_files

@@ -43,6 +43,23 @@ from anvil.tables import app_tables
 import BI2_manifest_checks as mc
 
 
+def _jersey_text(value):
+  """A jersey number as text, stripped. Empty or missing becomes None. "08" stays "08"."""
+  if value is None:
+    return None
+  text = str(value).strip()
+  return text if text else None
+
+
+def _jersey_for_manifest(text):
+  """beach-cv's manifest rules still want a whole number (0-99), so digits become an int ("07" -> 7).
+  Anything else is passed on unchanged so check_manifest can say what is wrong with it.
+  TODO: when beach-cv changes jersey to text, send the text as it is (see TODO.md)."""
+  if text is not None and text.isascii() and text.isdigit():
+    return int(text)
+  return text
+
+
 def _blank_to_none(text):
   """Empty text becomes None (missing values are None, never "")."""
   text = (text or "").strip()
@@ -126,7 +143,7 @@ def bi2_get_teams(lgy: str) -> list[str]:
 @anvil.server.callable
 def bi2_get_players(lgy: str, team: str) -> list[dict]:
   """The players on one team. Each is a dict with the player_id (player_uuid, e.g.
-  PLYR-b87f8fa9), a label for the drop-down, the name, and the jersey number (or None)."""
+  PLYR-b87f8fa9), a label for the drop-down, the name, and the jersey number as text (or None)."""
   require_internals()
   league, gender, year = lgy.split("|")
   players = []
@@ -135,7 +152,7 @@ def bi2_get_players(lgy: str, team: str) -> list[dict]:
       continue    # no player_id yet, so it can't be matched: leave it out
     name = r['fullname'] or r['shortname']
     number = r['number']
-    jersey = int(number) if number is not None and str(number).strip().isdigit() else None
+    jersey = _jersey_text(number)        # text as stored in master_player (keeps a leading zero, e.g. "08")
     label = f"{name} (#{number})" if number else str(name)
     players.append({"player_id": r['player_uuid'], "label": label, "name": name, "jersey": jersey})
   players.sort(key=lambda p: str(p["label"]))
@@ -147,7 +164,7 @@ def bi2_save_manifest(form: dict) -> dict:
   """Build the manifest from the form answers, check it, and save it in bi2_files.
   Errors stop the save. Warnings are saved with the row and shown to the user.
   Returns {"ok", "errors", "warnings", "match_name", "replaced"}."""
-  require_internals()
+  user = require_internals()
 
   # 1. Read the answers (blank text -> None)
   league, gender, year = form["lgy"].split("|")
@@ -158,7 +175,10 @@ def bi2_save_manifest(form: dict) -> dict:
             "match_name": None, "replaced": False}
   date_obj = form.get("date")                     # a date, or None
   date_iso = date_obj.isoformat() if date_obj else None
-  players = form["players"]                       # {"A1": {"player_id", "name", "jersey"}, ...}
+  # The jersey worn in the video, as text, per slot. It starts from master_player.number but can be different.
+  jerseys = {slot: _jersey_text(p.get("jersey")) for slot, p in form["players"].items()}
+  # The players as the manifest rules want them (jersey as a number for now)
+  players = {slot: dict(p, jersey=_jersey_for_manifest(jerseys[slot])) for slot, p in form["players"].items()}
 
   # 2. The short name: use the one typed, else suggest one from the date and last names
   name = _blank_to_none(form.get("match_name"))
@@ -191,9 +211,11 @@ def bi2_save_manifest(form: dict) -> dict:
     match_name=name, league=league, gender=gender, year=year,
     comp_l1=manifest["comp_l1"], comp_l2=manifest["comp_l2"], comp_l3=manifest["comp_l3"],
     date=date_obj, start_time=manifest["start_time"], venue=manifest["venue"],
+    team=user['team'],                        # the owner: the logged-in user's team
     team_a=form.get("team_a"), team_b=form.get("team_b"),
     player_a1=players["A1"]["player_id"], player_a2=players["A2"]["player_id"],
     player_b1=players["B1"]["player_id"], player_b2=players["B2"]["player_id"],
+    jersey_a1=jerseys["A1"], jersey_a2=jerseys["A2"], jersey_b1=jerseys["B1"], jersey_b2=jerseys["B2"],
     video_filename=manifest["video"]["filename"],
     manifest=manifest, manifest_warnings=warnings,
     manifest_created=datetime.now(timezone.utc))

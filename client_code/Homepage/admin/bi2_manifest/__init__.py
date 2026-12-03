@@ -86,7 +86,7 @@ class bi2_manifest(bi2_manifestTemplate):
     """When a player is picked, fill in the jersey number from the master list (can be edited)."""
     drop, jersey = self.slots[slot]
     player = drop.selected_value
-    jersey.text = str(player["jersey"]) if player and player["jersey"] is not None else ""
+    jersey.text = player["jersey"] if player and player["jersey"] is not None else ""
 
   @handle("a1_drop", "change")
   def a1_drop_change(self, **event_args):
@@ -106,14 +106,14 @@ class bi2_manifest(bi2_manifestTemplate):
 
   # ---- saving ---------------------------------------------------------------
   def _player_answer(self, slot):
-    """One slot's answer: player_id, name and jersey. Missing values are None."""
+    """One slot's answer: player_id, name and jersey (text). Missing values are None."""
     drop, jersey = self.slots[slot]
     player = drop.selected_value
     text = (jersey.text or "").strip()
     return {
       "player_id": player["player_id"] if player else None,
       "name": player["name"] if player else None,
-      "jersey": int(text) if text.isdigit() else None,
+      "jersey": text if text else None,        # sent as text; the server checks it
     }
 
   @handle("save_button", "click")

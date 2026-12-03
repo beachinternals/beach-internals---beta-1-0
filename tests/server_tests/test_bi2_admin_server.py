@@ -63,10 +63,10 @@ def _form(**changes):
     "date": date(2026, 10, 17), "start_time": "", "venue": "",
     "team_a": "TeamA", "team_b": "TeamB",
     "players": {
-      "A1": {"player_id": "PLYR-a1", "name": "Ann Aa", "jersey": 1},
-      "A2": {"player_id": "PLYR-a2", "name": "Amy Ab", "jersey": 2},
-      "B1": {"player_id": "PLYR-b1", "name": "Bea Ba", "jersey": 1},
-      "B2": {"player_id": "PLYR-b2", "name": "Bo Bb", "jersey": 2},
+      "A1": {"player_id": "PLYR-a1", "name": "Ann Aa", "jersey": "1"},
+      "A2": {"player_id": "PLYR-a2", "name": "Amy Ab", "jersey": "2"},
+      "B1": {"player_id": "PLYR-b1", "name": "Bea Ba", "jersey": "1"},
+      "B2": {"player_id": "PLYR-b2", "name": "Bo Bb", "jersey": "2"},
     },
     "scores_text": "21-17, 18-21, 15-12", "video_continuity": "raw",
     "video_filename": "m1.mp4", "match_name": "test-match-1",
@@ -171,7 +171,8 @@ def test_players_and_teams_come_from_master_player():
   players = anvil.server.call("bi2_get_players", "TL|W|2030", "T1")
   assert {p["player_id"] for p in players} == {"PLYR-zz", "PLYR-oo"}   # the one with no uuid is left out
   by_id = {p["player_id"]: p for p in players}
-  assert by_id["PLYR-zz"]["jersey"] == 7 and by_id["PLYR-oo"]["jersey"] is None
+  assert by_id["PLYR-zz"]["jersey"] == "7"
+  assert by_id["PLYR-oo"]["jersey"] == "x"          # shown as it is in master_player, so the user sees it and fixes it
 
 
 # ---------------------------------------------------------------------------
@@ -416,3 +417,71 @@ def test_default_lgy_refused_for_other_teams():
   _login("other5@example.com", "SOMEOTHERTEAM")
   with pytest.raises(anvil.server.PermissionDenied):
     anvil.server.call("bi2_get_default_lgy")
+
+
+# ---------------------------------------------------------------------------
+# Owner team and the jersey numbers worn in the video
+# ---------------------------------------------------------------------------
+def _players_with_jerseys(a1, a2, b1, b2):
+  players = _form()["players"]
+  for slot, jersey in zip(("A1", "A2", "B1", "B2"), (a1, a2, b1, b2)):
+    players[slot] = dict(players[slot], jersey=jersey)
+  return players
+
+
+def test_owner_team_is_the_logged_in_users_team():
+  _admin()                                         # team INTERNALS
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-owner"))
+  assert app_tables.bi2_files.get(match_name="t-owner")["team"] == "INTERNALS"
+
+
+def test_owner_team_comes_from_the_user_not_from_the_form():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-owner2", team="FAU", team_a="FAU", team_b="X"))
+  row = app_tables.bi2_files.get(match_name="t-owner2")
+  assert row["team"] == "INTERNALS"                # a team sent by the form is ignored
+  assert row["team_a"] == "FAU"                    # the schools are separate columns
+
+
+def test_jersey_numbers_are_saved_as_text_exactly_as_entered():
+  _admin()
+  players = _players_with_jerseys("07", "23", "7", "0")      # "07" and "7" are on different teams: fine
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="t-jersey", players=players))
+  assert result["ok"], result["errors"]
+  row = app_tables.bi2_files.get(match_name="t-jersey")
+  assert (row["jersey_a1"], row["jersey_a2"], row["jersey_b1"], row["jersey_b2"]) == ("07", "23", "7", "0")
+  assert row["manifest"]["players"]["A1"]["jersey"] == 7     # beach-cv still wants a number for now
+  assert row["manifest"]["players"]["B2"]["jersey"] == 0
+
+
+def test_a_jersey_different_from_the_master_list_is_kept():
+  _admin()
+  app_tables.master_player.add_row(league="JL", gender="W", year="2032", team="T", number="08",
+                                   fullname="Jay Jj", shortname="Jay", player_uuid="PLYR-a1")
+  listed = anvil.server.call("bi2_get_players", "JL|W|2032", "T")[0]
+  assert listed["jersey"] == "08"                            # the default offered to the user
+  players = _players_with_jerseys("14", "2", "1", "2")       # she wore 14 that day
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-diff", players=players))
+  assert app_tables.bi2_files.get(match_name="t-diff")["jersey_a1"] == "14"
+
+
+def test_bad_jerseys_are_refused_and_nothing_is_saved():
+  _admin()
+  cases = {
+    "t-j-letter": _players_with_jerseys("A", "2", "1", "2"),
+    "t-j-big": _players_with_jerseys("100", "2", "1", "2"),
+    "t-j-blank": _players_with_jerseys("", "2", "1", "2"),
+    "t-j-none": _players_with_jerseys(None, "2", "1", "2"),
+    "t-j-same": _players_with_jerseys("07", "7", "1", "2"),   # "07" and "7" are the same number on a team
+  }
+  for name, players in cases.items():
+    result = anvil.server.call("bi2_save_manifest", _form(match_name=name, players=players))
+    assert not result["ok"] and any("A1" in e or "team A" in e for e in result["errors"]), name
+    assert app_tables.bi2_files.get(match_name=name) is None, name
+
+
+def test_saving_again_updates_the_jerseys():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-j-redo"))
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-j-redo", players=_players_with_jerseys("9", "2", "1", "2")))
+  assert app_tables.bi2_files.get(match_name="t-j-redo")["jersey_a1"] == "9"
