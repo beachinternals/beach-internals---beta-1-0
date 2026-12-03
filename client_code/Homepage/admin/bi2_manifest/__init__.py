@@ -11,6 +11,7 @@ class bi2_manifest(bi2_manifestTemplate):
   def __init__(self, **properties):
     super().__init__(**properties)
     self.saved_name = None          # the manifest name after a successful save
+    self.auto_team_names = {"A": "", "B": ""}   # the last team name we filled in ourselves (so typed names are kept)
     # The four player slots: slot -> (player drop-down, jersey box)
     self.slots = {
       "A1": (self.a1_drop, self.a1_jersey), "A2": (self.a2_drop, self.a2_jersey),
@@ -73,6 +74,7 @@ class bi2_manifest(bi2_manifestTemplate):
       drop.items = items
       drop.selected_value = None
       jersey.text = ""
+    self._update_team_name(slots[0][0])
 
   @handle("team_a_drop", "change")
   def team_a_drop_change(self, **event_args):
@@ -88,31 +90,46 @@ class bi2_manifest(bi2_manifestTemplate):
     player = drop.selected_value
     jersey.text = player["jersey"] if player and player["jersey"] is not None else ""
 
+  def _update_team_name(self, team):
+    """The team name starts as the pair's first names, e.g. "Monika/Lucie", once both players are picked.
+    A name you typed yourself is never overwritten."""
+    box = self.team_a_name_box if team == "A" else self.team_b_name_box
+    first, second = self.slots[f"{team}1"][0].selected_value, self.slots[f"{team}2"][0].selected_value
+    default = f"{first['shortname']}/{second['shortname']}" if first and second and first["shortname"] and second["shortname"] else ""
+    if (box.text or "") in ("", self.auto_team_names[team]):
+      box.text = default
+      self.auto_team_names[team] = default
+
   @handle("a1_drop", "change")
   def a1_drop_change(self, **event_args):
     self._fill_jersey("A1")
+    self._update_team_name("A")
 
   @handle("a2_drop", "change")
   def a2_drop_change(self, **event_args):
     self._fill_jersey("A2")
+    self._update_team_name("A")
 
   @handle("b1_drop", "change")
   def b1_drop_change(self, **event_args):
     self._fill_jersey("B1")
+    self._update_team_name("B")
 
   @handle("b2_drop", "change")
   def b2_drop_change(self, **event_args):
     self._fill_jersey("B2")
+    self._update_team_name("B")
 
   # ---- saving ---------------------------------------------------------------
   def _player_answer(self, slot):
     """One slot's answer: player_id, name and jersey (text). Missing values are None."""
     drop, jersey = self.slots[slot]
     player = drop.selected_value
-    text = (jersey.text or "").strip()
+    text = str(jersey.text if jersey.text is not None else "").strip()     # always text, never a number
     return {
       "player_id": player["player_id"] if player else None,
       "name": player["name"] if player else None,
+      "shortname": player["shortname"] if player else None,
       "jersey": text if text else None,        # sent as text; the server checks it
     }
 
@@ -128,7 +145,8 @@ class bi2_manifest(bi2_manifestTemplate):
       "comp_l3": self.comp_l3_drop.selected_value,
       "date": self.date_picker.date, "start_time": self.start_time_box.text,
       "venue": self.venue_drop.selected_value,
-      "team_a": self.team_a_drop.selected_value, "team_b": self.team_b_drop.selected_value,
+      "team_a": self.team_a_drop.selected_value, "team_b": self.team_b_drop.selected_value,   # the schools
+      "team_a_name": self.team_a_name_box.text, "team_b_name": self.team_b_name_box.text,     # the names in the manifest
       "players": {slot: self._player_answer(slot) for slot in self.slots},
       "scores_text": self.scores_box.text,
       "video_continuity": self.continuity_drop.selected_value,

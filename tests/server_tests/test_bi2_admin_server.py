@@ -61,12 +61,13 @@ def _form(**changes):
   form = {
     "lgy": "NCAA|W|2027", "comp_l1": "", "comp_l2": "  ", "comp_l3": "",
     "date": date(2026, 10, 17), "start_time": "", "venue": "",
-    "team_a": "TeamA", "team_b": "TeamB",
+    "team_a": "TeamA", "team_b": "TeamB",                       # the schools
+    "team_a_name": "Ann/Amy", "team_b_name": "Bea/Bo",           # the team names in the manifest
     "players": {
-      "A1": {"player_id": "PLYR-a1", "name": "Ann Aa", "jersey": "1"},
-      "A2": {"player_id": "PLYR-a2", "name": "Amy Ab", "jersey": "2"},
-      "B1": {"player_id": "PLYR-b1", "name": "Bea Ba", "jersey": "1"},
-      "B2": {"player_id": "PLYR-b2", "name": "Bo Bb", "jersey": "2"},
+      "A1": {"player_id": "PLYR-a1", "name": "Ann Aa", "jersey": "1", "shortname": "Ann"},
+      "A2": {"player_id": "PLYR-a2", "name": "Amy Ab", "jersey": "2", "shortname": "Amy"},
+      "B1": {"player_id": "PLYR-b1", "name": "Bea Ba", "jersey": "1", "shortname": "Bea"},
+      "B2": {"player_id": "PLYR-b2", "name": "Bo Bb", "jersey": "2", "shortname": "Bo"},
     },
     "scores_text": "21-17, 18-21, 15-12", "video_continuity": "raw",
     "video_filename": "m1.mp4", "match_name": "test-match-1",
@@ -485,3 +486,73 @@ def test_saving_again_updates_the_jerseys():
   anvil.server.call("bi2_save_manifest", _form(match_name="t-j-redo"))
   anvil.server.call("bi2_save_manifest", _form(match_name="t-j-redo", players=_players_with_jerseys("9", "2", "1", "2")))
   assert app_tables.bi2_files.get(match_name="t-j-redo")["jersey_a1"] == "9"
+
+
+def test_players_are_listed_as_team_number_shortname_in_number_order():
+  _admin()
+  for number, short, uuid in [("23", "Cc", "PLYR-o3"), ("4", "Aa", "PLYR-o1"), ("08", "Dd", "PLYR-o4"),
+                              ("7", "Bb", "PLYR-o2"), ("x", "Zz", "PLYR-o5"), (None, "Yy", "PLYR-o6")]:
+    app_tables.master_player.add_row(league="OL", gender="W", year="2033", team="TOP", number=number,
+                                     fullname=f"Full {short}", shortname=short, player_uuid=uuid)
+  players = anvil.server.call("bi2_get_players", "OL|W|2033", "TOP")
+  labels = [p["label"] for p in players]
+  assert labels[:4] == ["TOP 4 Aa", "TOP 7 Bb", "TOP 08 Dd", "TOP 23 Cc"]      # by number, as a number
+  assert set(labels[4:]) == {"TOP x Zz", "TOP Yy"}                              # no usable number: last
+  assert [p["jersey"] for p in players][:4] == ["4", "7", "08", "23"]
+  assert players[0]["name"] == "Full Aa"                 # the full name is still sent for the manifest
+  assert all(set(p) == {"player_id", "label", "name", "jersey", "shortname"} for p in players)
+  assert players[0]["shortname"] == "Aa"                   # the first name, for the default team name
+
+
+# ---------------------------------------------------------------------------
+# Team names in the manifest (inter-squad matches: both sides are the same school)
+# ---------------------------------------------------------------------------
+def test_the_manifest_teams_are_the_team_names_not_the_schools():
+  _admin()
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="t-intersquad", team_a="STET", team_b="STET"))
+  assert result["ok"], result["errors"]
+  row = app_tables.bi2_files.get(match_name="t-intersquad")
+  assert row["manifest"]["teams"] == {"A": "Ann/Amy", "B": "Bea/Bo"}
+  assert row["team_a"] == "STET" and row["team_b"] == "STET"      # the schools are kept as they are
+
+
+def test_team_names_default_to_the_pairs_first_names_in_slot_order():
+  _admin()
+  for blank in ("", "   ", None):
+    result = anvil.server.call("bi2_save_manifest", _form(match_name="t-default", team_a_name=blank, team_b_name=blank))
+    assert result["ok"], result["errors"]
+    assert app_tables.bi2_files.get(match_name="t-default")["manifest"]["teams"] == {"A": "Ann/Amy", "B": "Bea/Bo"}
+
+
+def test_a_typed_team_name_is_used_instead_of_the_default():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="t-typed", team_a_name="Blue Pair"))
+  assert app_tables.bi2_files.get(match_name="t-typed")["manifest"]["teams"] == {"A": "Blue Pair", "B": "Bea/Bo"}
+
+
+def test_two_teams_with_the_same_name_are_refused():
+  _admin()
+  for a, b in [("Same", "Same"), ("Same", " same "), ("Ann/Amy", "ann/amy")]:
+    result = anvil.server.call("bi2_save_manifest", _form(match_name="t-same", team_a_name=a, team_b_name=b))
+    assert not result["ok"] and any("must be different" in e for e in result["errors"]), (a, b)
+    assert app_tables.bi2_files.get(match_name="t-same") is None
+
+
+def test_default_names_that_come_out_the_same_are_refused():
+  _admin()
+  players = _form()["players"]
+  players["B1"] = dict(players["B1"], shortname="Ann")             # both pairs would be "Ann/Amy"
+  players["B2"] = dict(players["B2"], shortname="Amy")
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="t-same2", players=players,
+                                                        team_a_name="", team_b_name=""))
+  assert not result["ok"] and any("must be different" in e for e in result["errors"])
+  assert app_tables.bi2_files.get(match_name="t-same2") is None
+
+
+def test_a_missing_team_name_with_no_first_names_is_refused():
+  _admin()
+  players = {slot: {k: v for k, v in p.items() if k != "shortname"} for slot, p in _form()["players"].items()}
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="t-noname", players=players,
+                                                        team_a_name="", team_b_name="Bea/Bo"))
+  assert not result["ok"] and any("team A name" in e for e in result["errors"])
+  assert app_tables.bi2_files.get(match_name="t-noname") is None

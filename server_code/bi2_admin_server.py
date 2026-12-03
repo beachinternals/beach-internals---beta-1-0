@@ -60,6 +60,18 @@ def _jersey_for_manifest(text):
   return text
 
 
+def _pair_name(player_one, player_two):
+  """The default team name for a pair: their first names joined by a slash, e.g. "Monika/Lucie".
+  None unless both players are known."""
+  first, second = player_one.get("shortname"), player_two.get("shortname")
+  return f"{first}/{second}" if first and second else None
+
+
+def _same_name(one, two):
+  """True if two team names are the same once spaces and upper/lower case are ignored."""
+  return one is not None and two is not None and one.strip().lower() == two.strip().lower()
+
+
 def _blank_to_none(text):
   """Empty text becomes None (missing values are None, never "")."""
   text = (text or "").strip()
@@ -153,9 +165,20 @@ def bi2_get_players(lgy: str, team: str) -> list[dict]:
     name = r['fullname'] or r['shortname']
     number = r['number']
     jersey = _jersey_text(number)        # text as stored in master_player (keeps a leading zero, e.g. "08")
-    label = f"{name} (#{number})" if number else str(name)
-    players.append({"player_id": r['player_uuid'], "label": label, "name": name, "jersey": jersey})
-  players.sort(key=lambda p: str(p["label"]))
+    # the label is the 1.0 style TEAM NUMBER SHORTNAME, e.g. "FSU 08 Julia"
+    label = " ".join(str(part) for part in (r['team'], jersey, r['shortname'] or r['fullname']) if part)
+    # sort by number as a NUMBER (4, 7, 08, 23), not as text ("23" would come before "4");
+    # numbers that are not plain digits go last
+    if jersey is not None and jersey.isascii() and jersey.isdigit():
+      order = (0, int(jersey), label)
+    else:
+      order = (1, 0, label)
+    players.append({"player_id": r['player_uuid'], "label": label, "name": name, "jersey": jersey,
+                    "shortname": r['shortname'] or r['fullname'],     # the first name, used for the default team name
+                    "_order": order})
+  players.sort(key=lambda p: p["_order"])
+  for p in players:
+    del p["_order"]
   return players
 
 
@@ -188,15 +211,29 @@ def bi2_save_manifest(form: dict) -> dict:
     name = mc.make_short_name(date_iso or "no-date",
                               f"{last('A1')}-{last('A2')}", f"{last('B1')}-{last('B2')}")
 
+  # 2b. The team names written to the manifest ("teams": {"A": ..., "B": ...}). The school is NOT the team
+  #     name: in an inter-squad match both sides are the same school. The name is what was typed, else the
+  #     pair's first names ("Monika/Lucie"). The two names must be different.
+  team_names = {
+    "A": _blank_to_none(form.get("team_a_name")) or _pair_name(players["A1"], players["A2"]),
+    "B": _blank_to_none(form.get("team_b_name")) or _pair_name(players["B1"], players["B2"]),
+  }
+
   # 3. Build and check, using beach-cv's own rules
   manifest = mc.build_manifest(
     name, league, gender, year,
     _blank_to_none(form.get("comp_l1")), _blank_to_none(form.get("comp_l2")),
     _blank_to_none(form.get("comp_l3")),
     date_iso, _blank_to_none(form.get("start_time")), _blank_to_none(form.get("venue")),
-    form.get("team_a"), form.get("team_b"), players, scores,
+    team_names["A"], team_names["B"], players, scores,
     form.get("video_continuity"), _blank_to_none(form.get("video_filename")))
   errors, warnings = mc.check_manifest(manifest)
+  for team, team_name in team_names.items():
+    if team_name is None:
+      errors.append(f"team {team} name: missing (it starts as the pair's first names once both players are picked)")
+  if _same_name(team_names["A"], team_names["B"]):
+    errors.append(f"team A and team B are both called '{team_names['A']}': the two team names must be "
+                  f"different (for an inter-squad match, use the pairs' names)")
 
   # 4. Never replace a match that already has an imported beach-cv file
   row = app_tables.bi2_files.get(match_name=name)

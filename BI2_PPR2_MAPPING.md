@@ -14,7 +14,8 @@ The 1.0 code (`btd_ppr_conversion`) is never changed. Where its helper functions
 |---|---|---|---|
 | `team` | `btd_files`, PPR, and (to add) `bi2_files` | OWNER: whose data this is (1.0: the uploading user's team) | `FAU`, `STETSON` |
 | `teama`, `teamb`, `point_outcome_team` | PPR only | The PAIR on the court: the two player names joined by a space, alphabetical | `FSU 08 Julia FSU 11 Brooke` |
-| `team_a`, `team_b` | `bi2_files` and the manifest (`teams.A`, `teams.B`) | The SCHOOL each side comes from. Called "school" in the code | `FAU`, `STETSON` |
+| `team_a`, `team_b` | `bi2_files` only | The SCHOOL each side comes from (the roster the players were picked from). Called "school" in the code | `FAU`, `STETSON` |
+| `teams.A`, `teams.B` | the manifest JSON (sent to beach-cv) | The TEAM NAME of each side. Starts as the pair's first names, joined by a slash, and must be different for the two sides (inter-squad matches: both sides are the same school) | `Monika/Lucie` |
 
 - PPR2 `team` (owner) is a new input on the manifest form and a new `team` column in `bi2_files`. It can't come from the logged-in user
   (admins are always INTERNALS).
