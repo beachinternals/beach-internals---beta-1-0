@@ -40,3 +40,14 @@
   4. After beach-cv is updated, copy the new `manifest.py` rules into `BI2_manifest_checks.py` and `validate_exchange.py` into `Bi2_exchange_checks.py` (Anvil never edits these). Then change Anvil so the manifest stores `jersey` as text.
   Until then Anvil converts the jersey text to a whole number when it builds the manifest.
   Idea: the jersey number in the video is what each `jersey_a1/a2/b1/b2` column in `bi2_files` holds. It starts from `master_player.number` and the user can change it.
+
+- [ ] **beach-cv: use the `match_uuid` that the Anvil manifest carries as the match's identifier (decided Dec 2026).**
+  The manifest is the first step of every match, so Anvil makes the id there. Agreed contract:
+  1. The manifest JSON gets a new top-level key `match_uuid`: a random UUID version 4, lower case with hyphens, e.g. `3ad930b1-152c-4be0-8058-998817c1588a`. Anvil makes it the first time a manifest is saved and never changes it for that manifest.
+  2. beach-cv uses it as the export's `header.match_id` AND `match.match_id` (the same value in both), instead of making a new UUID. The importer check (`check_ids`) already requires a version 4 UUID.
+  3. The manifest's `match_id` stays the short name; beach-cv keeps copying it to `match.source_match_id` and still uses it for file and folder names.
+  4. Re-exporting the same manifest must give the same `match_id` again.
+  5. A manifest with no `match_uuid` (older ones) still works: beach-cv makes a UUID as it does today. Anvil then adopts that id on the first import.
+  6. beach-cv's manifest check should accept the key, and complain if it is present but not a version 4 UUID.
+  After beach-cv is changed, tell Anvil, and copy the changed `manifest.py` rules / `validate_exchange.py` into `BI2_manifest_checks.py` / `Bi2_exchange_checks.py`.
+  Anvil side (to do once the `match_uuid` column exists on `bi2_files`): make and keep the id, write it into the manifest, import by id first and by short name second, refuse when the ids differ.
