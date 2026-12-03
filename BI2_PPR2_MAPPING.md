@@ -30,6 +30,10 @@ The 1.0 code (`btd_ppr_conversion`) is never changed. Where its helper functions
 - Positions of all four players at each touch are kept.
 - Sets are found by counting points (as 1.0 does).
 - Everything is matched by player_id, never by name.
+- Who won a rally = who serves the NEXT rally (as 1.0). The terminal touch gives the point code and is used as a cross-check.
+- Sets: 21, 21 and 15, win by 2.
+- All the tracking data of all four players is kept at every touch, including vx and vy (they may show who is moving or guessing).
+- `video_id` in PPR2 = the match's unique id from beach-cv (`match_id`), so "video_id + set" still identifies a set.
 
 ## 2. Coordinates
 
@@ -41,6 +45,11 @@ The 1.0 code (`btd_ppr_conversion`) is never changed. Where its helper functions
 - BTD is scaled by 8 and 16 (`ppr_transpose_x/y`). The JSON is already in metres, so there is **no scaling**: `y_ppr = y - 8`.
 - Then the same rule as 1.0: every serve ends up from the near court (y = -8). When the serving team stands at the high-y end
   (y about 16), the court is rotated 180 degrees: `x -> 8 - x`, `y_ppr = 8 - y`. The decision is made per point from the serve's own position.
+- Orientation of the final PPR system, as you described it: looking at the court from the near baseline, **x = 0 is the left, x = 8 the right**.
+  The near court is quadrant 4 (x positive, y negative) and the far court is quadrant 1 (x and y positive).
+- Assumption to verify: in the JSON, looking from the y = 0 end toward +y, x = 0 is also on the left. Then a serve from the low-y end
+  needs no x flip, and a serve from the high-y end needs the 180 degree rotation. We check this on the first real conversion with a play you know.
+- Velocities rotate with the court: when the rotation applies, `vx -> -vx` and `vy -> -vy` (`x_err` and `y_err` do not change).
 - `near_court` is saved on each point, as in 1.0.
 - Null positions stay null. They are never turned into 0.
 
@@ -76,9 +85,13 @@ One PPR row per rally (a rally is explicit in the JSON). Within a rally, in acti
 "Transition" starts as in 1.0: the serving team touches the ball, or the 5th touch since the serve.
 Touches after the terminal touch are dropped.
 
-## 5. Point outcome
+## 5. Point winner and outcome
 
-The first touch (not the landing) with a terminal outcome decides it:
+**Winner of a rally = the team that serves the next rally** (as in 1.0, which does not trust the terminal labels). The server of the next rally
+is the team on the next `serve` action. For the LAST rally of the match there is no next serve, so use the terminal touch, then the
+`landing` (below), then the team in the lead (as 1.0's final point).
+
+The **first touch (not the landing) with a terminal outcome** gives the point code and is checked against the winner:
 
 | Terminal touch | Winner | point_outcome | point_outcome_team |
 |---|---|---|---|
@@ -92,15 +105,21 @@ The first touch (not the landing) with a terminal outcome decides it:
 | error / blocked, in transition | other team | TE | the team that erred |
 
 (`point_outcome_team` is the team that made the terminal touch, as in 1.0; the code says if that team scored or lost the point.)
-`last_action_id` = the terminal touch's `action_id`.
-If no touch has a terminal outcome, the `landing` decides: `in` -> the team on the landing side loses the point; `out` or `net` -> the
-team that touched last loses. If the landing is null too, the point has no winner (question 4 below).
+`last_action_id` = the terminal touch's `action_id`. Touches after it are dropped.
+
+- New column `point_winner` = the winning team's pair label. The score is built from the winner, not from the code.
+- If the terminal touch points to a different winner than the next server, the score follows the next server, the point is flagged in the error
+  text and `outcome_conflict` is set. These are the points to look at in the beach-cv review.
+- No terminal touch at all: the winner is still known from the next server, and `point_outcome` is left empty (None).
+- `landing` fallback (last rally only): `in` -> the team on the landing side loses; `out` or `net` -> the team that touched last loses.
+  If everything is null, the team in the lead wins, as 1.0 does.
 
 ## 6. Score and sets
 
-Same bookkeeping as 1.0 (`a_score`, `b_score`, `a_score_diff`, `a_set_diff`, `set`, `point_no`).
-Difference from 1.0: a set ends at 21 (sets 1 and 2) or 15 (set 3), won by 2, using the same rule as the manifest checks.
-1.0 uses 21 for all three sets. `final_set_scores` (when present) is used to check the counted result.
+Same bookkeeping as 1.0 (`a_score`, `b_score`, `a_score_diff`, `a_set_diff`, `set`, `point_no`), but built from `point_winner`.
+A set ends at 21 (sets 1 and 2) or 15 (set 3), won by 2 (the same rule as the manifest checks).
+(1.0's `update_score` uses 21 for every set. That never mattered because nothing follows set 3. Only the momentum code knows set 3 is to 15.)
+`final_set_scores` (when present) is used to check the counted result.
 
 ## 7. PPR columns: where each comes from
 
@@ -121,7 +140,16 @@ For each touch T in serve, pass, set, att, dig:
 
 - `T_src_from` ("ball" or "player"), `T_ball_z` (ball height at the touch, m)
 - `T_player_conf` (verified, linked, ...), `T_conf_all`, `T_conf_touch`, `T_conf_type`, `T_conf_name`
-- Player positions at that touch, for each of the four players (a1, a2, b1, b2 = the PPR player order): `T_a1_x`, `T_a1_y`, `T_a1_vx`, `T_a1_vy`,
-  `T_a1_in_air`, and the same for a2, b1, b2. Transposed like the touch positions.
+- For each of the four players (a1, a2, b1, b2 = the PPR player order), ALL the tracking fields, transposed like the touch positions:
+  `T_a1_x`, `T_a1_y`, `T_a1_x_err`, `T_a1_y_err`, `T_a1_vx`, `T_a1_vy`, `T_a1_v_conf`, `T_a1_id`, `T_a1_in_air`, `T_a1_detected`
+  (10 fields x 4 players x 5 touches = 200 columns)
 
-Plus: `player_*_id`, `jersey_*` (above), `ppr2_version` (the converter version) and `source_match_id`.
+Plus: `player_*_id`, `jersey_*` (the number worn in the video), `point_winner`, `outcome_conflict`, `match_id`, `video_filename`,
+`video_id` (= `match_id`, see below), `ppr2_version` (the converter version), `source_match_id`.
+
+- **`video_id`:** 1.0 uses it to build a Balltime link for one play, and to find a unique match (video_id + set). In 2.0 it holds the match's
+  unique id from beach-cv, so the second use works unchanged. The Balltime link builder (`build_point_video_link`) will not work for these
+  rows; a 2.0 video link is a BI 3.0 question. Times are in video seconds, so a link can be built later once we know where videos live.
+- Size: about 330 columns. If the league-level merge becomes slow or too big, the tracking columns can move to their own table later.
+- Not in PPR2: the ball flight paths (`flights`) and the many empty `detail` fields (arm angles and so on). They stay in the stored JSON
+  and can be added when they are filled in.
