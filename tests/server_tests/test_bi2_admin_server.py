@@ -226,7 +226,12 @@ def _with_manifest(name):
 
 
 def _good_export(name):
+  """A valid export for the manifest called `name`. Like beach-cv, it uses the manifest's match_uuid as its
+  match_id (when there is a manifest with one)."""
   data = _exchange(name)
+  row = app_tables.bi2_files.get(match_name=name)
+  if row is not None and row["match_uuid"]:
+    data["header"]["match_id"] = row["match_uuid"]
   data["match"]["match_id"] = data["header"]["match_id"]
   return data
 
@@ -556,3 +561,140 @@ def test_a_missing_team_name_with_no_first_names_is_refused():
                                                         team_a_name="", team_b_name="Bea/Bo"))
   assert not result["ok"] and any("team A name" in e for e in result["errors"])
   assert app_tables.bi2_files.get(match_name="t-noname") is None
+
+
+# ---------------------------------------------------------------------------
+# match_uuid: made in the manifest, used by beach-cv as the match's id, used to link the export
+# ---------------------------------------------------------------------------
+import uuid as _uuid
+
+
+def _is_v4(text):
+  return isinstance(text, str) and str(_uuid.UUID(text)) == text and _uuid.UUID(text).version == 4
+
+
+def _old_manifest_row(name, **extra):
+  """A manifest saved before match_uuid existed: no id in the column, none in the JSON."""
+  return app_tables.bi2_files.add_row(
+    match_name=name, league="NCAA", gender="W", year="2027", team="INTERNALS",
+    player_a1="PLYR-a1", player_a2="PLYR-a2", player_b1="PLYR-b1", player_b2="PLYR-b2",
+    manifest={"match_id": name, "players": {}}, **extra)
+
+
+def test_saving_a_manifest_makes_a_match_uuid_in_the_column_and_the_json():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="u-new"))
+  row = app_tables.bi2_files.get(match_name="u-new")
+  assert _is_v4(row["match_uuid"])
+  assert row["manifest"]["match_uuid"] == row["match_uuid"]
+  assert row["manifest"]["match_id"] == "u-new"                     # the short name is unchanged
+
+
+def test_each_manifest_gets_its_own_id_and_saving_again_keeps_it():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="u-one"))
+  anvil.server.call("bi2_save_manifest", _form(match_name="u-two"))
+  first = app_tables.bi2_files.get(match_name="u-one")["match_uuid"]
+  assert first != app_tables.bi2_files.get(match_name="u-two")["match_uuid"]
+  anvil.server.call("bi2_save_manifest", _form(match_name="u-one", venue="Pier"))
+  row = app_tables.bi2_files.get(match_name="u-one")
+  assert row["match_uuid"] == first and row["manifest"]["match_uuid"] == first      # kept
+
+
+def test_a_refused_manifest_does_not_use_up_an_id():
+  _admin()
+  result = anvil.server.call("bi2_save_manifest", _form(match_name="u-refused", scores_text="21-20"))
+  assert not result["ok"] and app_tables.bi2_files.get(match_name="u-refused") is None
+
+
+def test_the_downloaded_manifest_carries_the_match_uuid():
+  _admin()
+  anvil.server.call("bi2_save_manifest", _form(match_name="u-dl"))
+  expected = app_tables.bi2_files.get(match_name="u-dl")["match_uuid"]
+  assert json.loads(anvil.server.call("bi2_get_manifest_file", "u-dl").get_bytes())["match_uuid"] == expected
+
+
+def test_downloading_an_older_manifest_gives_it_an_id_and_keeps_it():
+  _admin()
+  _old_manifest_row("u-old")
+  first = json.loads(anvil.server.call("bi2_get_manifest_file", "u-old").get_bytes())["match_uuid"]
+  assert _is_v4(first)
+  row = app_tables.bi2_files.get(match_name="u-old")
+  assert row["match_uuid"] == first and row["manifest"]["match_uuid"] == first
+  assert json.loads(anvil.server.call("bi2_get_manifest_file", "u-old").get_bytes())["match_uuid"] == first
+
+
+def test_an_older_manifest_with_an_imported_file_takes_the_files_id():
+  _admin()
+  data = _exchange("u-old-imp")
+  data["match"]["match_id"] = data["header"]["match_id"]
+  _old_manifest_row("u-old-imp", exchange_file=anvil.BlobMedia("application/json", json.dumps(data).encode(), name="x.json"))
+  got = json.loads(anvil.server.call("bi2_get_manifest_file", "u-old-imp").get_bytes())["match_uuid"]
+  assert got == data["header"]["match_id"]                          # the id never disagrees with the file
+
+
+def test_import_links_by_match_uuid_even_when_the_names_differ():
+  name = _with_manifest("u-link")
+  data = _good_export(name)
+  data["match"]["source_match_id"] = "beach-cv-used-another-name"
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert result["ok"], result["errors"]
+  assert result["match_name"] == "u-link"
+  assert any("linked by match_uuid" in w for w in result["warnings"])
+  assert app_tables.bi2_files.get(match_name="u-link")["exchange_file"] is not None
+
+
+def test_import_links_by_match_uuid_when_the_file_has_no_source_name():
+  name = _with_manifest("u-link2")
+  data = _good_export(name)
+  data["match"]["source_match_id"] = None
+  assert anvil.server.call("bi2_import_exchange", _file(data))["ok"]
+
+
+def test_import_by_name_still_works_for_older_files_and_adopts_the_files_id():
+  _admin()
+  _old_manifest_row("u-adopt")                                      # no id yet
+  data = _exchange("u-adopt")
+  data["match"]["match_id"] = data["header"]["match_id"]
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert result["ok"], result["errors"]
+  row = app_tables.bi2_files.get(match_name="u-adopt")
+  assert row["match_uuid"] == data["header"]["match_id"]
+  assert row["manifest"]["match_uuid"] == data["header"]["match_id"]
+
+
+def test_a_file_with_a_different_id_is_refused_when_found_by_name():
+  name = _with_manifest("u-clash")
+  data = _good_export(name)
+  data["header"]["match_id"] = data["match"]["match_id"] = str(_uuid.uuid4())     # exported from another manifest
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and any("match_uuid" in e and "different manifest" in e for e in result["errors"])
+  assert app_tables.bi2_files.get(match_name="u-clash")["exchange_file"] is None
+
+
+def test_a_file_that_matches_nothing_says_so():
+  _admin()
+  data = _good_export("no-such-manifest-at-all")
+  data["match"]["source_match_id"] = "no-such-manifest-at-all"
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and any("no manifest belongs to this file" in e for e in result["errors"])
+  assert data["header"]["match_id"] in result["errors"][0] and "no-such-manifest-at-all" in result["errors"][0]
+
+
+def test_a_reexport_with_the_same_id_replaces_the_right_row():
+  name = _with_manifest("u-again")
+  assert anvil.server.call("bi2_import_exchange", _file(_good_export(name)))["ok"]
+  second = _good_export(name)
+  second["header"]["beach_cv_commit"] = "again"
+  asked = anvil.server.call("bi2_import_exchange", _file(second))
+  assert asked["needs_confirm"]
+  assert anvil.server.call("bi2_import_exchange", _file(second), True)["replaced"]
+  assert app_tables.bi2_files.get(match_name=name)["exchange_beach_cv_commit"] == "again"
+
+
+def test_a_damaged_match_id_is_refused_not_a_crash():
+  _with_manifest("u-damaged")
+  data = _good_export("u-damaged")
+  data["header"]["match_id"] = {"not": "text"}
+  result = anvil.server.call("bi2_import_exchange", _file(data))
+  assert not result["ok"] and result["errors"]

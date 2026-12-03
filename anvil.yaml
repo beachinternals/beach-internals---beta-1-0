@@ -373,6 +373,10 @@ db_schema:
       client_hidden: false
       name: ppr2_no_errors
       type: number
+    - admin_ui: {order: 29, width: 200}
+      client_hidden: false
+      name: match_uuid
+      type: string
     indexes: []
     server: full
     title: bi2_files

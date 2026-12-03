@@ -34,6 +34,7 @@ def bi2_check_access() -> str:
 # beach-cv, never edited). Here we only gather the form answers and save the row.
 # ----------------------------------------------------------------------------
 import json
+import uuid
 from datetime import date as Date, datetime, timezone
 
 import anvil
@@ -70,6 +71,42 @@ def _pair_name(player_one, player_two):
 def _same_name(one, two):
   """True if two team names are the same once spaces and upper/lower case are ignored."""
   return one is not None and two is not None and one.strip().lower() == two.strip().lower()
+
+
+def _new_match_uuid():
+  """A new random match id (a version 4 UUID, lower case with hyphens). It is made when a manifest is
+  first saved, goes into the manifest JSON as "match_uuid", and beach-cv uses it as the match's id in
+  its export (header.match_id and match.match_id)."""
+  return str(uuid.uuid4())
+
+
+def _is_uuid4(text):
+  """True if text is a version 4 UUID written the usual way (lower case, with hyphens)."""
+  try:
+    return isinstance(text, str) and str(uuid.UUID(text)) == text and uuid.UUID(text).version == 4
+  except ValueError:
+    return False
+
+
+def _match_id_in_export(row):
+  """The match_id (a UUID) inside the beach-cv file stored on this row, or None."""
+  if row['exchange_file'] is None:
+    return None
+  header = json.loads(row['exchange_file'].get_bytes().decode("utf-8")).get("header") or {}
+  return header.get("match_id")
+
+
+def _ensure_match_uuid(row):
+  """Make sure a manifest row has a match_uuid, in the column AND in the manifest JSON, and return it.
+  An older row gets one now; if its beach-cv file is already imported, that file's id is used, so the
+  id never disagrees with the file."""
+  match_uuid = row['match_uuid'] or _match_id_in_export(row) or _new_match_uuid()
+  if row['match_uuid'] != match_uuid:
+    row['match_uuid'] = match_uuid
+  manifest = row['manifest']
+  if manifest is not None and manifest.get("match_uuid") != match_uuid:
+    row['manifest'] = dict(manifest, match_uuid=match_uuid)
+  return match_uuid
 
 
 def _blank_to_none(text):
@@ -220,6 +257,7 @@ def bi2_save_manifest(form: dict) -> dict:
   }
 
   # 3. Build and check, using beach-cv's own rules
+  row = app_tables.bi2_files.get(match_name=name)       # an earlier save of this same manifest, if any
   manifest = mc.build_manifest(
     name, league, gender, year,
     _blank_to_none(form.get("comp_l1")), _blank_to_none(form.get("comp_l2")),
@@ -227,6 +265,9 @@ def bi2_save_manifest(form: dict) -> dict:
     date_iso, _blank_to_none(form.get("start_time")), _blank_to_none(form.get("venue")),
     team_names["A"], team_names["B"], players, scores,
     form.get("video_continuity"), _blank_to_none(form.get("video_filename")))
+  # the match id: made now, and kept when the same manifest is saved again (beach-cv uses it for the whole match)
+  match_uuid = (row['match_uuid'] if row is not None else None) or _new_match_uuid()
+  manifest["match_uuid"] = match_uuid
   errors, warnings = mc.check_manifest(manifest)
   for team, team_name in team_names.items():
     if team_name is None:
@@ -236,7 +277,6 @@ def bi2_save_manifest(form: dict) -> dict:
                   f"different (for an inter-squad match, use the pairs' names)")
 
   # 4. Never replace a match that already has an imported beach-cv file
-  row = app_tables.bi2_files.get(match_name=name)
   if row is not None and row['exchange_file'] is not None:
     errors.append(f"'{name}' already has a beach-cv file imported, so its manifest can't be replaced")
   if errors:
@@ -245,7 +285,7 @@ def bi2_save_manifest(form: dict) -> dict:
 
   # 5. Save (add a row, or update the existing manifest-only row)
   values = dict(
-    match_name=name, league=league, gender=gender, year=year,
+    match_name=name, match_uuid=match_uuid, league=league, gender=gender, year=year,
     comp_l1=manifest["comp_l1"], comp_l2=manifest["comp_l2"], comp_l3=manifest["comp_l3"],
     date=date_obj, start_time=manifest["start_time"], venue=manifest["venue"],
     team=user['team'],                        # the owner: the logged-in user's team
@@ -272,6 +312,7 @@ def bi2_get_manifest_file(match_name: str) -> anvil.Media:
   row = app_tables.bi2_files.get(match_name=match_name)
   if row is None or row['manifest'] is None:
     raise anvil.server.PermissionDenied("No manifest saved with that name.")
+  _ensure_match_uuid(row)              # an older manifest without a match_uuid gets one now
   text = json.dumps(row['manifest'], indent=2)
   return anvil.BlobMedia("application/json", text.encode("utf-8"), name=f"{match_name}.json")
 
@@ -315,15 +356,30 @@ def bi2_import_exchange(file: anvil.Media, replace: bool = False) -> dict:
   except (KeyError, TypeError, AttributeError) as e:
     return _result(False, [f"the file's structure is damaged ({type(e).__name__}: {e})"])
 
-  # 3. Which manifest does it belong to?
+  # 3. Which manifest does it belong to? First by the match id (the manifest's match_uuid is what
+  #    beach-cv uses as match_id), then by the short name in source_match_id (older files).
   match = data.get("match")
-  name = match.get("source_match_id") if isinstance(match, dict) else None
-  row = app_tables.bi2_files.get(match_name=name) if name else None
-  if not name:
-    errors.append("match.source_match_id is empty, so I can't tell which manifest this belongs to")
-  elif row is None:
-    errors.append(f"no manifest named '{name}' - make the manifest first (New Match Manifest)")
+  header = data.get("header") or {}
+  file_uuid = header.get("match_id")
+  source_name = match.get("source_match_id") if isinstance(match, dict) else None
+  row = app_tables.bi2_files.get(match_uuid=file_uuid) if isinstance(file_uuid, str) and file_uuid else None
+  found_by = "match_uuid"
+  if row is None and source_name:
+    row = app_tables.bi2_files.get(match_name=source_name)
+    found_by = "name"
+  name = row['match_name'] if row is not None else source_name
+  if row is None:
+    errors.append("no manifest belongs to this file: none has match_uuid " + str(file_uuid) +
+                  (f" and none is named '{source_name}'" if source_name else "") +
+                  " - make the manifest first (New Match Manifest), and give it to beach-cv")
   else:
+    if found_by == "name" and row['match_uuid'] and row['match_uuid'] != file_uuid:
+      errors.append(f"the file's match_id {file_uuid} is not this manifest's match_uuid {row['match_uuid']}: "
+                    f"the file was exported from a different manifest, or the manifest was made again after the "
+                    f"export. Export again from beach-cv using this manifest")
+    if found_by == "match_uuid" and source_name and source_name != row['match_name']:
+      warnings.append(f"the file's source_match_id '{source_name}' is not the manifest's name "
+                      f"'{row['match_name']}'; they were linked by match_uuid")
     # The players in the file must be the ones in the manifest (matched by player_id, never name)
     saved = {"A1": row['player_a1'], "A2": row['player_a2'], "B1": row['player_b1'], "B2": row['player_b2']}
     for slot, expected in saved.items():
@@ -342,7 +398,12 @@ def bi2_import_exchange(file: anvil.Media, replace: bool = False) -> dict:
   if replaced and not replace:
     return _result(False, [], warnings, name, needs_confirm=True)
 
-  # 5. Store the original file untouched, plus its status
+  # 5. Store the original file untouched, plus its status. A manifest that had no match_uuid yet
+  #    takes the file's id, so from now on they are linked by it.
+  if not row['match_uuid']:
+    row['match_uuid'] = file_uuid
+    if row['manifest'] is not None:
+      row['manifest'] = dict(row['manifest'], match_uuid=file_uuid)
   row['exchange_file'] = anvil.BlobMedia("application/json", raw, name=f"{name}_bi2.json")
   row['exchange_status'] = "warnings" if warnings else "ok"
   row['exchange_warnings'] = warnings
