@@ -3,6 +3,7 @@ from anvil import *
 import anvil.server
 from ..bi2_manifest import bi2_manifest
 from ..bi2_import import bi2_import
+from ..bi2_convert import bi2_convert
 
 
 class bi2_admin(bi2_adminTemplate):
@@ -24,3 +25,9 @@ class bi2_admin(bi2_adminTemplate):
     """Show the Import beach-cv Export form below the buttons."""
     self.content_panel.clear()
     self.content_panel.add_component(bi2_import())
+
+  @handle("convert_button", "click")
+  def convert_button_click(self, **event_args):
+    """Show the Convert to PPR2 form below the buttons."""
+    self.content_panel.clear()
+    self.content_panel.add_component(bi2_convert())

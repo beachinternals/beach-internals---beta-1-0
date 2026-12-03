@@ -1,6 +1,9 @@
 # BI 2.0: beach-cv JSON (v0.3) -> PPR2 mapping
 
-Status: DRAFT for approval. No code has been written for this yet.
+Status: STEP 1 BUILT (server_code/bi2_ppr_conversion.py, first version 0.1). Built: points, touches, positions of all four players, outcome,
+winner, score and sets. NOT built yet: zones, distances, speeds, angles, heights, tactic, pressure, momentum, weather, corrections
+(the *_zone_*, *_dist, *_dur, *_speed, *_angle, *_height columns exist but are empty). Missing values are None (1.0 used 0 and 'empty'),
+so the later 1.0 helper steps need a check before they are reused.
 Goal: a new server module `bi2_ppr_conversion` reads `bi2_files.exchange_file` and writes `bi2_files.ppr2_data`
 (a CSV, like `btd_files.ppr_data`). One match at a time, started by a button in the BI 2.0 admin.
 The 1.0 code (`btd_ppr_conversion`) is never changed. Where its helper functions fit, PPR2 imports them.

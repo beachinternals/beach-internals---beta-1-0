@@ -357,6 +357,22 @@ db_schema:
       client_hidden: false
       name: team
       type: string
+    - admin_ui: {order: 25, width: 200}
+      client_hidden: false
+      name: ppr2_data
+      type: media
+    - admin_ui: {order: 26, width: 200}
+      client_hidden: false
+      name: ppr2_date
+      type: datetime
+    - admin_ui: {order: 27, width: 200}
+      client_hidden: false
+      name: ppr2_errors
+      type: string
+    - admin_ui: {order: 28, width: 200}
+      client_hidden: false
+      name: ppr2_no_errors
+      type: number
     indexes: []
     server: full
     title: bi2_files

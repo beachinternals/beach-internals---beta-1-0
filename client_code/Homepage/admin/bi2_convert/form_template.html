@@ -1,0 +1,8 @@
+<anvil-form container="LinearPanel">
+  <anvil-component type="Label" name="title_label" prop:text="Convert to PPR2" prop:role="headline"></anvil-component>
+  <anvil-component type="Label" name="help_label" prop:text="Choose a match whose beach-cv export is imported, then press Convert. The result is saved with the match. You can run it again at any time."></anvil-component>
+  <anvil-component type="DropDown" name="match_drop" prop:include_placeholder="true" prop:placeholder="choose a match..."></anvil-component>
+  <anvil-component type="Button" name="convert_button" prop:text="Convert to PPR2" prop:role="filled-button"></anvil-component>
+  <anvil-component type="TextArea" name="result_box" prop:visible="false" prop:enabled="false"></anvil-component>
+  <anvil-component type="Button" name="download_button" prop:text="Download PPR2 CSV" prop:role="outlined-button" prop:visible="false"></anvil-component>
+</anvil-form>
