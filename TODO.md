@@ -51,3 +51,6 @@
   6. beach-cv's manifest check should accept the key, and complain if it is present but not a version 4 UUID.
   After beach-cv is changed, tell Anvil, and copy the changed `manifest.py` rules / `validate_exchange.py` into `BI2_manifest_checks.py` / `Bi2_exchange_checks.py`.
   Anvil side (to do once the `match_uuid` column exists on `bi2_files`): make and keep the id, write it into the manifest, import by id first and by short name second, refuse when the ids differ.
+
+- [ ] **When beach-cv uses the manifest's `match_uuid`: turn the strict check on.**
+  In `server_code/bi2_admin_server.py` set `REFUSE_IF_MATCH_UUID_DIFFERS = True` (it is False during the transition, because beach-cv still makes its own id; see the comment above it). Then a file linked to a manifest by name whose `match_id` differs from the manifest's `match_uuid` is refused ("exported from a different manifest"). Add a test for the strict case through the import at the same time.

@@ -325,6 +325,26 @@ def bi2_get_manifest_file(match_name: str) -> anvil.Media:
 # ----------------------------------------------------------------------------
 import Bi2_exchange_checks as ex
 
+# TRANSITION SETTING. Until beach-cv uses the manifest's match_uuid as the export's match_id, every file it
+# makes carries its OWN id, which never equals the manifest's. While this is False, a file that is linked to
+# its manifest by NAME is accepted anyway (with a note), and the manifest takes the file's id from then on.
+# When beach-cv has been changed (see TODO.md), set this to True: then a file linked by name whose id differs
+# from the manifest's is refused, because it means the file came from a different manifest.
+REFUSE_IF_MATCH_UUID_DIFFERS = False
+
+
+def judge_uuid_link(manifest_uuid, file_uuid, strict):
+  """For a file that was linked to its manifest by NAME: (error, warning), either of which may be None.
+  Nothing to say if the manifest has no id yet (it will take the file's) or the ids agree."""
+  if not manifest_uuid or manifest_uuid == file_uuid:
+    return None, None
+  if strict:
+    return (f"the file's match_id {file_uuid} is not this manifest's match_uuid {manifest_uuid}: the file was "
+            f"exported from a different manifest, or the manifest was made again after the export. "
+            f"Export again from beach-cv using this manifest", None)
+  return None, (f"the file's match_id {file_uuid} is not the manifest's match_uuid {manifest_uuid} (beach-cv is "
+                f"not using the manifest's id yet); they were linked by name, and the manifest now uses the file's id")
+
 
 def _result(ok, errors, warnings=None, match_name=None, needs_confirm=False, replaced=False):
   """The answer sent back to the form."""
@@ -373,10 +393,12 @@ def bi2_import_exchange(file: anvil.Media, replace: bool = False) -> dict:
                   (f" and none is named '{source_name}'" if source_name else "") +
                   " - make the manifest first (New Match Manifest), and give it to beach-cv")
   else:
-    if found_by == "name" and row['match_uuid'] and row['match_uuid'] != file_uuid:
-      errors.append(f"the file's match_id {file_uuid} is not this manifest's match_uuid {row['match_uuid']}: "
-                    f"the file was exported from a different manifest, or the manifest was made again after the "
-                    f"export. Export again from beach-cv using this manifest")
+    if found_by == "name":
+      id_error, id_warning = judge_uuid_link(row['match_uuid'], file_uuid, REFUSE_IF_MATCH_UUID_DIFFERS)
+      if id_error:
+        errors.append(id_error)
+      if id_warning:
+        warnings.append(id_warning)
     if found_by == "match_uuid" and source_name and source_name != row['match_name']:
       warnings.append(f"the file's source_match_id '{source_name}' is not the manifest's name "
                       f"'{row['match_name']}'; they were linked by match_uuid")
@@ -400,7 +422,7 @@ def bi2_import_exchange(file: anvil.Media, replace: bool = False) -> dict:
 
   # 5. Store the original file untouched, plus its status. A manifest that had no match_uuid yet
   #    takes the file's id, so from now on they are linked by it.
-  if not row['match_uuid']:
+  if found_by == "name" and row['match_uuid'] != file_uuid:
     row['match_uuid'] = file_uuid
     if row['manifest'] is not None:
       row['manifest'] = dict(row['manifest'], match_uuid=file_uuid)

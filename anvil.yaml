@@ -329,7 +329,7 @@ db_schema:
       client_hidden: false
       name: exchange_status
       type: string
-    - admin_ui: {order: 22, width: 200}
+    - admin_ui: {order: 22, width: 228}
       client_hidden: false
       name: exchange_beach_cv_commit
       type: string

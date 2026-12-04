@@ -663,13 +663,46 @@ def test_import_by_name_still_works_for_older_files_and_adopts_the_files_id():
   assert row["manifest"]["match_uuid"] == data["header"]["match_id"]
 
 
-def test_a_file_with_a_different_id_is_refused_when_found_by_name():
+def test_judge_uuid_link_in_both_modes():
+  from Beach_Internals_Application.bi2_admin_server import judge_uuid_link
+  for strict in (True, False):
+    assert judge_uuid_link(None, "f", strict) == (None, None)        # the manifest has no id yet: it takes the file's
+    assert judge_uuid_link("", "f", strict) == (None, None)
+    assert judge_uuid_link("same", "same", strict) == (None, None)
+  error, warning = judge_uuid_link("m", "f", True)
+  assert warning is None and "different manifest" in error and "m" in error and "f" in error
+  error, warning = judge_uuid_link("m", "f", False)
+  assert error is None and "linked by name" in warning
+
+
+def test_the_strict_switch_is_off_while_beach_cv_does_not_use_our_id():
+  from Beach_Internals_Application import bi2_admin_server
+  assert bi2_admin_server.REFUSE_IF_MATCH_UUID_DIFFERS is False
+
+
+def test_a_file_with_its_own_id_is_accepted_when_found_by_name_and_the_manifest_takes_its_id():
+  """What happens today: beach-cv ignores our match_uuid and makes its own, but uses the manifest's name."""
   name = _with_manifest("u-clash")
+  ours = app_tables.bi2_files.get(match_name=name)["match_uuid"]
   data = _good_export(name)
-  data["header"]["match_id"] = data["match"]["match_id"] = str(_uuid.uuid4())     # exported from another manifest
+  data["header"]["match_id"] = data["match"]["match_id"] = str(_uuid.uuid4())      # beach-cv's own id
   result = anvil.server.call("bi2_import_exchange", _file(data))
-  assert not result["ok"] and any("match_uuid" in e and "different manifest" in e for e in result["errors"])
-  assert app_tables.bi2_files.get(match_name="u-clash")["exchange_file"] is None
+  assert result["ok"], result["errors"]
+  assert any("linked by name" in w for w in result["warnings"])
+  row = app_tables.bi2_files.get(match_name=name)
+  assert row["exchange_file"] is not None
+  assert row["match_uuid"] == data["header"]["match_id"] != ours                  # the manifest now uses the file's id
+  assert row["manifest"]["match_uuid"] == data["header"]["match_id"]
+
+
+def test_after_that_a_reexport_with_the_same_id_links_by_id():
+  name = _with_manifest("u-clash2")
+  data = _good_export(name)
+  data["header"]["match_id"] = data["match"]["match_id"] = str(_uuid.uuid4())
+  assert anvil.server.call("bi2_import_exchange", _file(data))["ok"]
+  data["match"]["source_match_id"] = "another-name"                                # now only the id can link it
+  asked = anvil.server.call("bi2_import_exchange", _file(data))
+  assert asked["needs_confirm"] and asked["match_name"] == name
 
 
 def test_a_file_that_matches_nothing_says_so():
