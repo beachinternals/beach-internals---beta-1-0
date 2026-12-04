@@ -454,3 +454,40 @@ def test_list_and_download_are_refused_for_other_teams():
     anvil.server.call("bi2_list_convertible_matches")
   with pytest.raises(anvil.server.PermissionDenied):
     anvil.server.call("bi2_get_ppr2_file", "x")
+
+
+# ---------------------------------------------------------------------------------------------------
+# pauses through the whole conversion
+# ---------------------------------------------------------------------------------------------------
+def _sample_with_times(final_set_scores):
+  """The 4-rally sample with rally times: a 90 s pause before rally 3, 20 s before the others."""
+  data = _sample_data()
+  data["match"]["league_gender_year"] = "NCAA|W|2040"
+  data["match"]["final_set_scores"] = final_set_scores
+  data["rallies"] = [{"rally": 1, "start_s": 100.0, "end_s": 110.0}, {"rally": 2, "start_s": 130.0, "end_s": 140.0},
+                     {"rally": 3, "start_s": 230.0, "end_s": 240.0}, {"rally": 4, "start_s": 260.0, "end_s": 270.0}]
+  return data
+
+
+def test_a_practice_match_has_no_pause_columns_filled():
+  data = _sample_with_times(None)                     # final_set_scores is null: an inter-squad / practice match
+  rows, _ = conv.build_ppr2_rows(data, BASE, NAMES, IDS, JERSEYS)
+  for r in rows:
+    assert r["pause_before_s"] is None and r["pause_type"] is None
+    assert r["pause_source"] is None and r["timeout_called_by"] is None
+
+
+def test_a_match_with_final_scores_gets_pauses_from_the_rallies_list():
+  data = _sample_with_times([[21, 5]])
+  rows, _ = conv.build_ppr2_rows(data, BASE, NAMES, IDS, JERSEYS)
+  assert [r["pause_before_s"] for r in rows] == [None, 20.0, 90.0, 20.0]
+  assert [r["pause_type"] for r in rows] == [None, None, "timeout", None]
+  assert rows[2]["pause_source"] == "auto"
+  assert rows[2]["timeout_called_by"] is None         # only 2 points before it in this set: too few to tell
+
+
+def test_a_match_with_final_scores_but_no_rally_times_has_no_pauses():
+  data = _sample_with_times([[21, 5]])
+  data["rallies"] = []
+  rows, _ = conv.build_ppr2_rows(data, BASE, NAMES, IDS, JERSEYS)
+  assert all(r["pause_before_s"] is None and r["pause_type"] is None for r in rows)

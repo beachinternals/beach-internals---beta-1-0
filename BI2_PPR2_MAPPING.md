@@ -157,3 +157,24 @@ Plus: `player_*_id`, `jersey_*` (the number worn in the video), `point_winner`, 
 - Size: about 330 columns. If the league-level merge becomes slow or too big, the tracking columns can move to their own table later.
 - Not in PPR2: the ball flight paths (`flights`) and the many empty `detail` fields (arm angles and so on). They stay in the stored JSON
   and can be added when they are filled in.
+
+## 9. Pauses: timeouts, technicals, side switches, set breaks (added Dec 2026)
+
+Four new PPR2 columns, filled by `find_pauses` in `bi2_ppr_conversion.py` (settings in `PAUSE_SETTINGS` at the top of that module):
+
+| Column | Meaning |
+|---|---|
+| `pause_before_s` | seconds from the END of the previous rally to the SERVE of this one (number). Empty for the first rally, or if a time is missing |
+| `pause_type` | `set_break`, `technical`, `timeout` or `side_switch`. Empty (None) for a normal rally |
+| `pause_source` | only on a rally with a `pause_type`: `auto`, or `check` when a person should confirm it (a later step can set `reviewed`) |
+| `timeout_called_by` | only for a `timeout`: the pair label of the team that won FEWER of the last 5 points before it (same set). Empty on a tie, or with fewer than 3 points |
+
+- The pause is stored on the FIRST rally AFTER the break.
+- A match with `final_set_scores` null (practice / inter-squad) is skipped: all four columns stay empty.
+- Rules, in order, for each rally after the first: set changed = `set_break`; the technical (sets 1-2 only, at 21 combined points, looked for in a
+  window of 20-22, the rally closest to 21 gets it, gap over the normal cutoff); a side-switch point (multiple of 7 in sets 1-2, 5 in set 3, not 0) =
+  `timeout` if the gap is over the side-switch cutoff, else `side_switch`; otherwise `timeout` if the gap is over the normal cutoff.
+- Cutoffs (seconds) by league (from `league_gender_year`; anything else uses NCAA): NCAA 65 / 75, FIVB 45 / 50.
+- `check`: a set has more long breaks (technical + timeout) than allowed (3 in sets 1-2, 2 in set 3), or an earlier rally in the same set had an
+  `outcome_conflict` or no winner (our counted score may be off).
+- The Convert screen lists the pauses (set, rally, score before, type, gap).

@@ -42,6 +42,7 @@ class bi2_convert(bi2_convertTemplate):
     if result["ok"]:
       lines = [f"Converted '{name}': {result['n_points']} points saved."]
       lines += ["  issue: " + i for i in result["issues"]] or ["  no issues."]
+      lines += ["  pause: " + p for p in result["pauses"]] or ["  no pauses found."]
     else:
       lines = ["NOT converted. Please fix:"] + ["  ERROR: " + e for e in result["errors"]]
     self.result_box.text = "\n".join(lines)

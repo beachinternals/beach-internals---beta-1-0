@@ -17,6 +17,7 @@
 import io
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 import anvil
 import anvil.server
@@ -38,6 +39,29 @@ TRACK_FIELDS = ("x", "y", "x_err", "y_err", "vx", "vy", "v_conf", "id", "in_air"
 CONF_PARTS = ("all", "touch", "type", "name")
 PPR_SLOTS = ("a1", "a2", "b1", "b2")     # the players in PPR order (alphabetical by name in each pair)
 NET_Y = 8.0                              # the net is at y = 8 in the export (0 to 16 along the court)
+
+# ---- pauses: timeouts, technicals, side switches, set breaks ---------------------------------------
+# All the numbers you may want to tune after looking at more real matches are HERE, in one place.
+# A "gap" is in SECONDS: from the END of one rally (ball dead) to the SERVE of the next one,
+# i.e. this rally's start_s minus the previous rally's end_s. It does not depend on how long the rally was.
+# Measured on reviewed real matches (Dec 2026): NCAA normal 16-37 s, side switch 27-53 s, timeout 93-170 s;
+# FIVB normal 15-29 s, side switch 27-34 s, timeout 62-99 s. Only a few NCAA breaks so far: re-check later.
+PAUSE_SETTINGS: dict[str, Any] = {
+  # "gap": a normal point is a timeout (or technical) when the gap is OVER this
+  # "switch_gap": at a side-switch point the pause is a timeout only when the gap is OVER this
+  "cutoffs": {"NCAA": {"gap": 65, "switch_gap": 75},
+              "FIVB": {"gap": 45, "switch_gap": 50}},
+  "default_league": "NCAA",                    # used for any league that is not in the list above
+  "max_long_breaks": {"sets_1_2": 3, "set_3": 2},   # technical + timeouts allowed in one set
+  "switch_every": {"sets_1_2": 7, "set_3": 5},      # teams change sides every 7 (sets 1-2) or 5 (set 3) points
+  # The technical timeout is at 21 combined points in sets 1 and 2 only (never in set 3). Our counted score
+  # can drift a little, so a technical is looked for in this window (combined points, both ends included)
+  # and the rally closest to the target gets it.
+  "technical": {"target": 21, "window": (20, 22)},
+  # Who called a timeout: the team that won FEWER of the last `last_points` points before it (same set).
+  # Needs at least `min_points` points counted, and no tie, otherwise it is left empty.
+  "timeout_caller": {"last_points": 5, "min_points": 3},
+}
 
 
 def _other(team):
@@ -70,6 +94,8 @@ def ppr2_columns():
   # New in 2.0
   cols += ["point_winner", "outcome_conflict", "match_id", "source_match_id", "video_filename",
            "ppr2_version"]
+  # Pauses (see find_pauses): all None for a normal rally, and for every rally of a practice match
+  cols += ["pause_before_s", "pause_type", "pause_source", "timeout_called_by"]
   for slot in PPR_SLOTS:
     cols += [f"player_{slot}_id", f"jersey_{slot}"]
   for t in TOUCHES:
@@ -342,6 +368,150 @@ def score_points(winners):
 
 
 # ==================================================================================================
+# Pauses: timeouts, technicals, side switches, set breaks
+# ==================================================================================================
+def _league_cutoffs(league_gender_year: str | None) -> dict[str, int]:
+  """The cutoffs for this match's league ("NCAA|W|2027" -> NCAA). Any other league uses the default."""
+  league = league_gender_year.split("|")[0] if isinstance(league_gender_year, str) else None
+  cutoffs = PAUSE_SETTINGS["cutoffs"]
+  return cutoffs.get(league) or cutoffs[PAUSE_SETTINGS["default_league"]]
+
+
+def _total_before(rows: list[dict[str, Any]], i: int) -> int:
+  """The combined score (both teams) just BEFORE rally i. Each row holds the score after its point,
+  so this is the previous row's total, or 0 for the first rally of a set."""
+  if i == 0 or rows[i - 1]["set"] != rows[i]["set"]:
+    return 0
+  return rows[i - 1]["a_score"] + rows[i - 1]["b_score"]
+
+
+def _pick_technicals(rows: list[dict[str, Any]], gaps: list[float | None], cutoff: dict[str, int]) -> set[int]:
+  """For sets 1 and 2: the index of the rally that gets the technical timeout, per set.
+  A candidate is a rally that is not the first of its set, has a combined score before it inside the
+  window (20 to 22) and a gap over the cutoff. The one closest to 21 wins (a longer gap wins a tie)."""
+  target = PAUSE_SETTINGS["technical"]["target"]
+  low, high = PAUSE_SETTINGS["technical"]["window"]
+  best = {}                                   # set number -> (distance from 21, -gap, index)
+  for i in range(1, len(rows)):
+    if rows[i]["set"] not in (1, 2) or rows[i]["set"] != rows[i - 1]["set"]:
+      continue
+    gap, total = gaps[i], _total_before(rows, i)
+    if gap is None or gap <= cutoff["gap"] or not low <= total <= high:
+      continue
+    key = (abs(total - target), -gap, i)
+    if rows[i]["set"] not in best or key < best[rows[i]["set"]]:
+      best[rows[i]["set"]] = key
+  return {key[2] for key in best.values()}
+
+
+def _timeout_caller(rows: list[dict[str, Any]], i: int) -> str | None:
+  """The pair label of the team that probably called the timeout before rally i: the team that won
+  FEWER of the last few points before it (same set). None if it can't be told (a tie, or too few points)."""
+  window = PAUSE_SETTINGS["timeout_caller"]["last_points"]
+  minimum = PAUSE_SETTINGS["timeout_caller"]["min_points"]
+  recent = []
+  for j in range(i - 1, -1, -1):
+    if rows[j]["set"] != rows[i]["set"] or len(recent) == window:
+      break
+    recent.append(rows[j]["point_winner"])
+  recent = [w for w in recent if w in (rows[i]["teama"], rows[i]["teamb"])]     # points with no known winner are left out
+  if len(recent) < minimum:
+    return None
+  wins_a, wins_b = recent.count(rows[i]["teama"]), recent.count(rows[i]["teamb"])
+  if wins_a == wins_b:
+    return None
+  return rows[i]["teama"] if wins_a < wins_b else rows[i]["teamb"]
+
+
+def find_pauses(rows: list[dict[str, Any]], rallies: list[dict[str, Any]], league_gender_year: str | None) -> list[dict[str, Any]]:
+  """Fill in pause_before_s, pause_type, pause_source and timeout_called_by on the PPR2 rows (in place).
+  Each pause is stored on the FIRST rally AFTER the break, because it happened before that rally started.
+  Everything is None for a normal rally.
+
+    rows:    the finished PPR2 rows, in order (each has rally_id, set, a_score, b_score, point_winner,
+             outcome_conflict, teama, teamb)
+    rallies: the export's rallies list: {"rally": 3, "start_s": 177.5, "end_s": 184.3, ...}
+
+  pause_type is one of "set_break", "technical", "timeout", "side_switch".
+  pause_source is "auto", or "check" when a person should confirm it:
+    - the set has more long breaks (technical + timeout) than the rules allow, or
+    - an earlier rally in the same set had a conflicting or unknown winner, so our counted score may be off.
+  (A later step can change it to "reviewed".)"""
+  cutoff = _league_cutoffs(league_gender_year)
+  times = {r.get("rally"): (r.get("start_s"), r.get("end_s")) for r in rallies}
+
+  # gap before each rally: this rally's start minus the previous row's rally end (None if a time is missing)
+  gaps: list[float | None] = [None] * len(rows)
+  for i in range(1, len(rows)):
+    start = times.get(rows[i]["rally_id"], (None, None))[0]
+    previous_end = times.get(rows[i - 1]["rally_id"], (None, None))[1]
+    if start is not None and previous_end is not None:
+      gap = start - previous_end
+      gaps[i] = gap
+      rows[i]["pause_before_s"] = round(gap, 1)
+
+  technical_rows = _pick_technicals(rows, gaps, cutoff)
+
+  for i in range(1, len(rows)):
+    row, gap, total = rows[i], gaps[i], _total_before(rows, i)
+    set_no = row["set"]
+    every = PAUSE_SETTINGS["switch_every"]["set_3" if set_no == 3 else "sets_1_2"]
+    kind = None
+    if set_no != rows[i - 1]["set"]:
+      kind = "set_break"
+    elif i in technical_rows:
+      kind = "technical"
+    elif gap is not None and total > 0 and total % every == 0:
+      # a side switch takes a little longer than a normal pause, so it is a timeout only if clearly longer
+      kind = "timeout" if gap > cutoff["switch_gap"] else "side_switch"
+    elif gap is not None and gap > cutoff["gap"]:
+      kind = "timeout"
+    if kind is None:
+      continue
+    row["pause_type"] = kind
+    row["pause_source"] = "auto"
+    if kind == "timeout":
+      row["timeout_called_by"] = _timeout_caller(rows, i)
+
+  # --- "check": too many long breaks in a set, or a score we are not sure of ---
+  for set_no in sorted({r["set"] for r in rows}):
+    long_breaks = [r for r in rows if r["set"] == set_no and r["pause_type"] in ("technical", "timeout")]
+    limit = PAUSE_SETTINGS["max_long_breaks"]["set_3" if set_no == 3 else "sets_1_2"]
+    if len(long_breaks) > limit:
+      for r in long_breaks:
+        r["pause_source"] = "check"
+  unsure = False
+  for i, row in enumerate(rows):
+    if i == 0 or row["set"] != rows[i - 1]["set"]:
+      unsure = False
+    if unsure and row["pause_type"] in ("technical", "timeout", "side_switch"):
+      row["pause_source"] = "check"
+    if row["outcome_conflict"] or row["point_winner"] is None:
+      unsure = True                                  # the score AFTER this rally may be off
+  return rows
+
+
+def describe_pauses(rows: list[dict[str, Any]]) -> list[str]:
+  """One plain-English line per pause, for the Convert screen:
+  'set 1, rally 23, score before 10-11: technical, 110.2 s'. Empty list if there are no pauses."""
+  lines = []
+  for i, row in enumerate(rows):
+    if row["pause_type"] is None:
+      continue
+    a_before = 0 if i == 0 or rows[i - 1]["set"] != row["set"] else rows[i - 1]["a_score"]
+    b_before = 0 if i == 0 or rows[i - 1]["set"] != row["set"] else rows[i - 1]["b_score"]
+    gap = "unknown time" if row["pause_before_s"] is None else f"{row['pause_before_s']} s"
+    line = (f"set {row['set']}, rally {row['rally_id']}, score before {a_before}-{b_before}: "
+            f"{row['pause_type']}, {gap}")
+    if row["pause_source"] == "check":
+      line += " (CHECK)"
+    if row["timeout_called_by"]:
+      line += f", probably called by {row['timeout_called_by']}"
+    lines.append(line)
+  return lines
+
+
+# ==================================================================================================
 # The whole match
 # ==================================================================================================
 def pair_labels(names):
@@ -421,6 +591,11 @@ def build_ppr2_rows(data, base, names, ids, jerseys):
       row[f"player_{slot}_id"] = ids.get(export_of[slot])
       row[f"jersey_{slot}"] = jerseys.get(export_of[slot])
 
+  # pauses: only for matches with final set scores. A practice / inter-squad match (final_set_scores is null)
+  # has no real breaks, so the pause columns stay None.
+  if data["match"].get("final_set_scores"):
+    find_pauses(rows, data.get("rallies") or [], data["match"].get("league_gender_year"))
+
   # a cross-check against the final scores in the export, when it has them
   given = data["match"].get("final_set_scores")
   if given and rows and [list(s) for s in given] != finished:
@@ -444,13 +619,14 @@ def _ppr_name(player_id, league, gender, year):
 @anvil.server.callable
 def bi2_convert_to_ppr2(match_name: str) -> dict:
   """Convert the stored beach-cv export of one match to a PPR2 table and save it on the bi2_files row.
-  Returns {"ok", "errors", "issues", "n_points", "match_name"}.
+  Returns {"ok", "errors", "issues", "n_points", "match_name", "pauses"}.
     errors: the conversion could not run; nothing is saved
     issues: things worth a look (conflicts, unknown winners); the table IS saved"""
   require_internals()
 
   def refuse(*errors):
-    return {"ok": False, "errors": list(errors), "issues": [], "n_points": 0, "match_name": match_name}
+    return {"ok": False, "errors": list(errors), "issues": [], "n_points": 0, "match_name": match_name,
+            "pauses": []}
 
   row = app_tables.bi2_files.get(match_name=match_name)
   if row is None:
@@ -492,7 +668,8 @@ def bi2_convert_to_ppr2(match_name: str) -> dict:
   row['ppr2_date'] = datetime.now(timezone.utc)
   row['ppr2_errors'] = "\n".join(issues)
   row['ppr2_no_errors'] = len(issues)
-  return {"ok": True, "errors": [], "issues": issues, "n_points": len(rows), "match_name": match_name}
+  return {"ok": True, "errors": [], "issues": issues, "n_points": len(rows), "match_name": match_name,
+          "pauses": describe_pauses(rows)}
 
 
 @anvil.server.callable
